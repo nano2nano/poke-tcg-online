@@ -339,7 +339,7 @@ describe("効果の選択で選んだカードの行き先", () => {
           attached: [],
         };
       }
-      const before = attachedCount() - match.state.attachPlan.length;
+      const before = attachedCount();
       let decided = 0;
       walk(played, () => {
         const legal = legalMoves(match.state);
@@ -352,6 +352,10 @@ describe("効果の選択で選んだカードの行き先", () => {
         if (move.answer.kind === "cardDef") {
           // つける先を選ぶ答えで行き先が決まるので、何枚選ぶ効果でも、先読みは次の選択で終わる。
           expect(destination).toEqual({ to: "later", options: ["attached"] });
+          // つけると決めたカードは山札に残るが、見ているカードには数えない。
+          expect(revealedCardsFor(match, seat)).toHaveLength(
+            match.state.players[seat].deck.length - match.state.attachPlan.length,
+          );
           return;
         }
         if (move.answer.kind !== "inPlay") return;
@@ -774,8 +778,8 @@ describe("答えを適用したときに選んだカードが動いた先", () =
 
 /**
  * そのたねポケモンとエネルギーだけの山札で、特性、ベンチに出す、エネルギーをつける、ワザの順に使えるだけ使う。
- * 効果の選択のうち、答えると選んだのと同じカードが山札の中で動き、それより後に同じカードが山札から減るものに来たら、
- * その局面を返す。山札の中の移動が先に出るときだけ、それを行き先と取り違えうる。
+ * 効果の選択のうち、答えると選んだのと同じカードが山札の中で動き、同じカードが山札から減るものに来たら、
+ * その局面を返す。山札の中の移動が先に出る効果では、それを行き先と取り違えうる。
  */
 function atReturnedCopy(
   pokemon: CardDefId,

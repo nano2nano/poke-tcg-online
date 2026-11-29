@@ -197,7 +197,7 @@ describe("choicePrompt", () => {
     };
     const cards = { ...cardIndex(), 選んだ: { name: "選んだカード" } } as unknown as CardTable;
     expect(choicePrompt({ view: { ...view, choices: [choice] } as PlayerView, cards })).toBe(
-      `効果の元：ポケモンを選んでください（あと 1 匹まで）。選んだカード: 選んだカード。選んだポケモン: 自分のバトル場の${name}（2 回）`,
+      `効果の元：ポケモンを選んでください（あと 1 匹まで）。選んだカード: 選んだカード。先に選んだポケモン: 自分のバトル場の${name}（2 回）`,
     );
   });
 

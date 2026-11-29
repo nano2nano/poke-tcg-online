@@ -980,8 +980,9 @@ export function revealedCardsFor(match: Match, seat: Player): CardDefId[] | null
   else return null;
   // 見せたあとにそのゾーンへ入ったカードは足さない。どこから入ったかで、座席が正体を知っているかが変わる。
   const inZone = new Set(cardsInZone(match.state, zone).map((card) => card.instanceId));
-  // 山札の端へ置き終えたカードは山札に残るが、もう選ばない。
+  // 山札の端へ置き終えたカードと、つけると決めたカードは山札に残るが、もう選ばない。
   for (const card of match.deckStack?.placed ?? []) inZone.delete(card.instanceId);
+  for (const planned of match.state.attachPlan) inZone.delete(planned.card);
   // 同じカードを見せ直す効果があるので、1 枚は 1 度だけ数える。
   const left = shown.filter((card) => inZone.delete(card.instanceId)).map((card) => card.defId);
   return left.length === 0 ? null : left;
