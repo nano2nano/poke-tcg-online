@@ -97,7 +97,10 @@ export function describeCard(card: CardBrief | undefined): string {
       parts.push(`特性 ${card.abilities.join("・")}`);
     }
     if (card.attacks !== undefined && card.attacks.length > 0) {
-      parts.push(`ワザ ${card.attacks.join("・")}`);
+      const attacks = card.attacks.map((name, index) =>
+        [name, card.attackDamages?.[index]].filter(Boolean).join(" "),
+      );
+      parts.push(`ワザ ${attacks.join("・")}`);
     }
   } else if (card.kind === "trainer") {
     parts.push(

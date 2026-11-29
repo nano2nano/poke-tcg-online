@@ -3,6 +3,7 @@ import type { Player, PlayerEvent, SpectatorView } from "../../src/engine.js";
 import type { CardTable } from "./cards.js";
 import {
   cardSubtitle,
+  describeCard,
   describeEvents,
   describeSummary,
   noticesToShow,
@@ -414,6 +415,18 @@ describe("cardSubtitle", () => {
     const right = cardSubtitle({ ...half, stadiumHalf: "right" });
     expect(left).not.toBe(right);
     expect(left).not.toBe(cardSubtitle(half));
+  });
+});
+
+describe("describeCard", () => {
+  it("ワザの名前が同じでも、ダメージが違えば 1 行が違う", () => {
+    const card = { name: "チコリータ", kind: "pokemon", attacks: ["はっぱカッター", "なきごえ"] };
+    expect(describeCard({ ...card, attackDamages: ["20", ""] })).toBe(
+      "ワザ はっぱカッター 20・なきごえ",
+    );
+    expect(describeCard({ ...card, attackDamages: ["30", ""] })).toBe(
+      "ワザ はっぱカッター 30・なきごえ",
+    );
   });
 });
 

@@ -21,6 +21,7 @@ import {
   GameKnowledge,
   isBasicPokemon,
   legalMoves,
+  locateCard,
   movesEqual,
   nextInt,
   NO_KNOWLEDGE,
@@ -979,8 +980,9 @@ export function revealedCardsFor(match: Match, seat: Player): CardDefId[] | null
   else return null;
   // 見せたあとにそのゾーンへ入ったカードは足さない。どこから入ったかで、座席が正体を知っているかが変わる。
   const inZone = new Set(cardsInZone(match.state, zone).map((card) => card.instanceId));
-  // 山札の端へ置き終えたカードは山札に残るが、もう選ばない。
+  // 山札の端へ置き終えたカードと、つけると決めたカードは山札に残るが、もう選ばない。
   for (const card of match.deckStack?.placed ?? []) inZone.delete(card.instanceId);
+  for (const planned of match.state.attachPlan) inZone.delete(planned.card);
   // 同じカードを見せ直す効果があるので、1 枚は 1 度だけ数える。
   const left = shown.filter((card) => inZone.delete(card.instanceId)).map((card) => card.defId);
   return left.length === 0 ? null : left;
@@ -1090,13 +1092,19 @@ function destinationOf(
   const source = state.choices.at(-1)?.source?.instanceId;
   try {
     const applied = applyMove(current, move);
+    const decided = new Set(current.attachPlan.map((planned) => planned.card));
+    const planned = plannedBy(current, applied.state);
     if (answer.kind === "inPlay") {
-      const attached = applied.events.flatMap((event) =>
-        (event.kind === "energy-attached" || event.kind === "tool-attached") &&
-        event.target === answer.target
-          ? [event.card]
-          : [],
-      );
+      // 選び終える答えでは、先につけると決めたカードもここでつく。この答えで決まったカードだけを出す。
+      const attached = [
+        ...applied.events.flatMap((event) =>
+          (event.kind === "energy-attached" || event.kind === "tool-attached") &&
+          !decided.has(event.card.instanceId)
+            ? [event]
+            : [],
+        ),
+        ...planned,
+      ].flatMap(({ card, target }) => (target === answer.target ? [card] : []));
       if (attached.length === 0 || !attached.every(known)) return null;
       return { to: "attached", target: answer.target, cards: attached.map((card) => card.defId) };
     }
@@ -1106,9 +1114,12 @@ function destinationOf(
       answer.kind === "cardDef" && prompt?.kind === "selectFromHiddenZone"
         ? new Set(cardsInZone(current, prompt.zone).map((card) => card.instanceId))
         : null;
+    // つけると決めたカードは選び終えるまで元のゾーンに残るので、同じカードの `cardDef` の答えから除く。
     const chosen = (card: CardInstance): boolean =>
-      answerPicks(answer, card) && (from === null || from.has(card.instanceId));
-    const moved = movedTo(applied.events, chosen);
+      answerPicks(answer, card) &&
+      (from === null || from.has(card.instanceId)) &&
+      !decided.has(card.instanceId);
+    const moved = movedTo(applied.events, chosen) ?? plannedTo(planned, chosen);
     if (moved !== null || source === undefined) return moved;
     const options = laterDestinations(applied.state, move.player, source, chosen);
     return options === null || options.length === 0 ? null : { to: "later", options };
@@ -1163,6 +1174,33 @@ export function movedTo(
   return reordered;
 }
 
+interface PlannedCard {
+  card: CardInstance;
+  target: InPlayId;
+}
+
+/**
+ * 手を適用して、つけると決まったカード。何枚かを選んで同時につける効果は、選び終えるまでカードを動かさないので、
+ * 決まったことがイベントに出ない。効果を受けないポケモンへ決めたカードはつかないので除く。
+ */
+function plannedBy(before: GameState, after: GameState): PlannedCard[] {
+  const decided = new Set(before.attachPlan.map((planned) => planned.card));
+  return after.attachPlan.flatMap(({ card, target, barred }) => {
+    const found = barred !== undefined || decided.has(card) ? null : locateCard(after, card);
+    return found === null ? [] : [{ card: found.card, target }];
+  });
+}
+
+function plannedTo(
+  planned: readonly PlannedCard[],
+  chosen: (card: CardInstance) => boolean,
+): MovedDestination | null {
+  const found = planned.find(({ card }) => chosen(card));
+  return found === undefined
+    ? null
+    : { to: "attached", target: found.target, cards: [found.card.defId] };
+}
+
 function sameZone(from: Zone, to: Zone): boolean {
   return JSON.stringify(from) === JSON.stringify(to);
 }
@@ -1192,7 +1230,8 @@ function laterDestinations(
       left -= 1;
       if (left < 0) return false;
       const applied = applyMove(current, move);
-      const moved = movedTo(applied.events, chosen);
+      const moved =
+        movedTo(applied.events, chosen) ?? plannedTo(plannedBy(current, applied.state), chosen);
       if (moved === null) {
         if (!visit(applied.state)) return false;
       } else if (!ownsDestination(applied.state, seat, moved)) {

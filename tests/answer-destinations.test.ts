@@ -11,6 +11,7 @@ import {
   classifyDefId,
   legalMoves,
   loadGeneratedCards,
+  locateCard,
   type CardDefId,
   type CardInstance,
   type DomainEvent,
@@ -314,6 +315,110 @@ describe("効果の選択で選んだカードの行き先", () => {
       event.kind === "energy-attached" ? [event.card.defId] : [],
     );
     expect(attached).toEqual([picked]);
+  });
+
+  it("選び終えてから同時につける効果では、つけると決めただけの答えにも、その答えで決まった 1 枚とつける先を出す", () => {
+    const most = planningAttaches().map((played) => {
+      const { match, seat } = played;
+      const attachedCount = () =>
+        [match.state.players[seat].active, ...match.state.players[seat].bench].reduce(
+          (sum, pokemon) => sum + (pokemon?.attached.length ?? 0),
+          0,
+        );
+      // つける先が少ないと、つけ終えるまで先読みしても上限に届かない。次の選択から候補になるポケモンをベンチに足す。
+      const side = match.state.players[seat];
+      const active = side.active;
+      if (active === null) throw new Error("バトルポケモンがいない");
+      for (const [slot, pokemon] of side.bench.entries()) {
+        if (pokemon !== null) continue;
+        const top = active.stack.at(-1) as CardInstance;
+        side.bench[slot] = {
+          ...active,
+          inPlayId: `足したポケモン ${slot}`,
+          stack: [{ ...top, instanceId: `足したカード ${slot}` }],
+          attached: [],
+        };
+      }
+      const before = attachedCount();
+      let decided = 0;
+      walk(played, () => {
+        const legal = legalMoves(match.state);
+        const index = legal.findIndex(
+          (move) => move.type === "AnswerChoice" && move.answer.kind !== "decline",
+        );
+        const move = legal[index];
+        if (move?.type !== "AnswerChoice") return;
+        const destination = answerDestinationsFor(match, seat)?.[index];
+        if (move.answer.kind === "cardDef") {
+          // つける先を選ぶ答えで行き先が決まるので、何枚選ぶ効果でも、先読みは次の選択で終わる。
+          expect(destination).toEqual({ to: "later", options: ["attached"] });
+          // つけると決めたカードは山札に残るが、見ているカードには数えない。
+          expect(revealedCardsFor(match, seat)).toHaveLength(
+            match.state.players[seat].deck.length - match.state.attachPlan.length,
+          );
+          return;
+        }
+        if (move.answer.kind !== "inPlay") return;
+        const { target } = move.answer;
+        const already = new Set(match.state.attachPlan.map((each) => each.card));
+        const applied = applyMove(match.state, move);
+        // この答えで決まったカード。選び終える答えなら、先に決めたカードと一緒にここでつく。
+        const cards = [
+          ...applied.state.attachPlan.flatMap((each) =>
+            each.target === target && !already.has(each.card)
+              ? [locateCard(applied.state, each.card)?.card.defId]
+              : [],
+          ),
+          ...applied.events.flatMap((event) =>
+            event.kind === "energy-attached" &&
+            event.target === target &&
+            !already.has(event.card.instanceId)
+              ? [event.card.defId]
+              : [],
+          ),
+        ];
+        expect(cards).toHaveLength(1);
+        expect(destination).toEqual({ to: "attached", target, cards });
+        decided += 1;
+      });
+      expect(match.state.attachPlan).toEqual([]);
+      expect(attachedCount()).toBe(before + decided);
+      return decided;
+    });
+    // 選ぶ枚数が少ないと、つけ終えるまで先読みしても上限に届かない。枚数の多い効果も試したことを見る。
+    expect(Math.max(...most)).toBeGreaterThan(3);
+  });
+
+  it("つける先が印刷で決まる効果では、カードを選ぶ答えに、その 1 枚のつける先を出す", () => {
+    const played = pickingForPrintedTargets();
+    const { match, seat } = played;
+    const targets: string[] = [];
+    walk(played, () => {
+      const legal = legalMoves(match.state);
+      const index = legal.findIndex(
+        (move) => move.type === "AnswerChoice" && move.answer.kind === "cardDef",
+      );
+      const move = legal[index];
+      if (move?.type !== "AnswerChoice" || move.answer.kind !== "cardDef") return;
+      const already = new Set(match.state.attachPlan.map((each) => each.card));
+      const applied = applyMove(match.state, move);
+      // 選び終える答えでは、先につけると決めた同じカードも、それぞれのつける先へここでつく。
+      const target =
+        applied.state.attachPlan.find((each) => !already.has(each.card))?.target ??
+        applied.events.flatMap((event) =>
+          event.kind === "energy-attached" && !already.has(event.card.instanceId)
+            ? [event.target]
+            : [],
+        )[0];
+      expect(answerDestinationsFor(match, seat)?.[index]).toEqual({
+        to: "attached",
+        target,
+        cards: [move.answer.defId],
+      });
+      targets.push(target as string);
+    });
+    expect(new Set(targets).size).toBeGreaterThanOrEqual(2);
+    expect(match.state.attachPlan).toEqual([]);
   });
 
   it("ポケモンにつくカードは、この効果で山札から見せたものでなければ名前を渡さない", () => {
@@ -646,21 +751,10 @@ describe("答えを適用したときに選んだカードが動いた先", () =
   });
 
   it("実際の効果でも、山札の下へもどした同じカードではなく、山札を出た 1 枚の行き先を出す", () => {
-    ensureCards();
-    const defs = [...loadGeneratedCards()].sort((a, b) => (a.defId < b.defId ? -1 : 1));
-    const energies = defs.filter((def) => def.kind === "energy" && def.basic);
     const checked: AnswerDestination["to"][] = [];
-    for (const def of defs) {
-      if (def.kind !== "pokemon" || def.evolutionStage !== "basic") continue;
-      if (classifyDefId(def.defId) !== "implemented") continue;
-      // 局面を進めるのは重いので、残りを山札の下へもどすと書かれたカードだけを試す。
-      const texts = [...(def.abilities ?? []), ...def.attacks].map((each) => each.text ?? "");
-      if (!texts.some((text) => text.includes("山札の下にもどす"))) continue;
-      const energy =
-        energies.find((each) => each.kind === "energy" && each.energyType === def.type) ??
-        energies[0];
-      if (energy === undefined) throw new Error("基本エネルギーが無い");
-      const found = atReturnedCopy(def.defId, energy.defId);
+    // 局面を進めるのは重いので、残りを山札の下へもどすと書かれたカードだけを試す。
+    for (const [pokemon, energy] of basicsWith("山札の下にもどす")) {
+      const found = atReturnedCopy(pokemon, energy);
       if (found === null) continue;
 
       const { match, seat, index } = found;
@@ -684,47 +778,121 @@ describe("答えを適用したときに選んだカードが動いた先", () =
 
 /**
  * そのたねポケモンとエネルギーだけの山札で、特性、ベンチに出す、エネルギーをつける、ワザの順に使えるだけ使う。
- * 効果の選択のうち、答えると選んだのと同じカードが山札の中で動き、それより後に同じカードが山札から減るものに来たら、
- * その局面を返す。山札の中の移動が先に出るときだけ、それを行き先と取り違えうる。
+ * 効果の選択のうち、答えると選んだのと同じカードが山札の中で動き、同じカードが山札から減るものに来たら、
+ * その局面を返す。山札の中の移動が先に出る効果では、それを行き先と取り違えうる。
  */
 function atReturnedCopy(
   pokemon: CardDefId,
   energy: CardDefId,
 ): { match: Match; seat: Player; index: number } | null {
+  return drive(`returned-copy-${pokemon}`, monoDeck(pokemon, energy), (match, seat, legal) => {
+    const index = legal.findIndex((move) => {
+      if (move.type !== "AnswerChoice" || move.answer.kind !== "cardDef") return false;
+      const picked = move.answer.defId;
+      const inDeck = (state: GameState) =>
+        state.players[seat].deck.filter((card) => card.defId === picked).length;
+      const applied = applyMove(match.state, move);
+      return (
+        inDeck(applied.state) < inDeck(match.state) &&
+        applied.events.some(
+          (event) =>
+            event.kind === "card-moved" &&
+            event.card.defId === picked &&
+            event.from.kind === "deck" &&
+            event.to.kind === "deck" &&
+            event.to.player === seat,
+        )
+      );
+    });
+    return index >= 0 ? { match, seat, index } : null;
+  });
+}
+
+/**
+ * 何枚かを選んで同時につける効果で、1 枚目のつける先を選ぶ局面。ここで選んでも、つけると決めるだけで盤面は
+ * 変わらない。
+ */
+function planningAttaches(): Played[] {
+  return basicsWith("好きなようにつける").flatMap(([pokemon, energy]) => {
+    const found = drive(`planning-${pokemon}`, monoDeck(pokemon, energy), (match, seat, legal) => {
+      const move = legal.find(
+        (each) => each.type === "AnswerChoice" && each.answer.kind !== "decline",
+      );
+      if (move?.type !== "AnswerChoice" || move.answer.kind !== "inPlay") return null;
+      const planned = applyMove(match.state, move).state.attachPlan.length;
+      return planned > match.state.attachPlan.length ? { match, seat } : null;
+    });
+    return found === null ? [] : [found];
+  });
+}
+
+/**
+ * 何匹かのポケモンに 1 枚ずつつける効果で、1 枚目を選ぶ局面。つける先は印刷で決まり、カードだけを順に選ぶ。
+ * 選んでも、つけると決めるだけで盤面は変わらない。
+ */
+function pickingForPrintedTargets(): Played {
+  for (const [pokemon, energy] of basicsWith("全員に")) {
+    const found = drive(`printed-${pokemon}`, monoDeck(pokemon, energy), (match, seat, legal) => {
+      const move = legal.find(
+        (each) => each.type === "AnswerChoice" && each.answer.kind === "cardDef",
+      );
+      if (move === undefined) return null;
+      const planned = applyMove(match.state, move).state.attachPlan.length;
+      return planned > match.state.attachPlan.length ? { match, seat } : null;
+    });
+    if (found !== null) return found;
+  }
+  throw new Error("条件に合うポケモンが見つからない");
+}
+
+/** 効果の説明文にその語を持つ、実装済みのたねポケモンと、そのタイプの基本エネルギー。 */
+function basicsWith(phrase: string): [CardDefId, CardDefId][] {
+  ensureCards();
+  const defs = [...loadGeneratedCards()].sort((a, b) => (a.defId < b.defId ? -1 : 1));
+  const energies = defs.filter((def) => def.kind === "energy" && def.basic);
+  return defs.flatMap((def): [CardDefId, CardDefId][] => {
+    if (def.kind !== "pokemon" || def.evolutionStage !== "basic") return [];
+    if (classifyDefId(def.defId) !== "implemented") return [];
+    const texts = [...(def.abilities ?? []), ...def.attacks].map((each) => each.text ?? "");
+    if (!texts.some((text) => text.includes(phrase))) return [];
+    const energy =
+      energies.find((each) => each.kind === "energy" && each.energyType === def.type) ??
+      energies[0];
+    if (energy === undefined) throw new Error("基本エネルギーが無い");
+    return [[def.defId, energy.defId]];
+  });
+}
+
+function monoDeck(pokemon: CardDefId, energy: CardDefId): CardDefId[] {
   const cards: CardDefId[] = [];
   while (cards.length < 20) cards.push(pokemon);
   while (cards.length < 60) cards.push(energy);
-  const match = matchWith(`returned-copy-${pokemon}`, cards);
+  return cards;
+}
+
+/**
+ * 効果を使う手を優先して進め、選択のたびに `stop` へ聞く。`stop` が値を返したらそれを返す。
+ * 返さないまま手数が尽きたら null。ワザは後ろに書かれたものを使う。探している効果は、エネルギーの多く要るワザにある。
+ */
+function drive<T>(
+  matchId: string,
+  cards: CardDefId[],
+  stop: (match: Match, seat: Player, legal: Move[]) => T | null,
+): T | null {
+  const match = matchWith(matchId, cards);
   const preferred = ["UseAbility", "PlayBasic", "AttachEnergy", "Attack", "EndTurn"];
   for (let step = 0; step < 120; step++) {
     const seat = toMove(match);
     if (seat === null) return null;
     const legal = legalMoves(match.state);
     const choosing = match.state.choices.at(-1)?.owner === seat;
-    if (choosing) {
-      const index = legal.findIndex((move) => {
-        if (move.type !== "AnswerChoice" || move.answer.kind !== "cardDef") return false;
-        const picked = move.answer.defId;
-        const inDeck = (state: GameState) =>
-          state.players[seat].deck.filter((card) => card.defId === picked).length;
-        const applied = applyMove(match.state, move);
-        const first = applied.events.find(
-          (event) => "card" in event && event.card.defId === picked,
-        );
-        return (
-          inDeck(applied.state) < inDeck(match.state) &&
-          first?.kind === "card-moved" &&
-          first.from.kind === "deck" &&
-          first.to.kind === "deck" &&
-          first.to.player === seat
-        );
-      });
-      if (index >= 0) return { match, seat, index };
-    }
+    const stopped = choosing ? stop(match, seat, legal) : null;
+    if (stopped !== null) return stopped;
+    const fromLast = [...legal].reverse();
     const next = choosing
       ? legal.find((move) => move.type === "AnswerChoice" && move.answer.kind !== "decline")
       : preferred
-          .map((type) => legal.find((move) => move.type === type))
+          .map((type) => fromLast.find((move) => move.type === type))
           .find((move) => move !== undefined);
     submitMove(match, seat, match.version, next ?? (legal[0] as Move), 0);
   }

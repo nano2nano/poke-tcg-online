@@ -8,6 +8,7 @@
 
 import type { GameState } from "./engine.js";
 import {
+  checkAttachPlanLifetime,
   checkCardConservation,
   checkChoiceVisibility,
   checkConditionExclusivity,
@@ -33,4 +34,5 @@ export function inspectState(state: GameState, initialCards: string[]): void {
   checkConditionExclusivity(state);
   checkChoiceVisibility(state);
   checkHpGuessScratchLifetime(state);
+  checkAttachPlanLifetime(state);
 }
