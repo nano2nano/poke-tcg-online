@@ -546,7 +546,7 @@ export function choicePrompt(context: MoveContext): string {
       : `（あと ${shape.remaining} ${unit}${shape.min === shape.max ? "" : "まで"}）`;
   const picked = (shape.picked ?? []).map((defId) => nameOf(cards, defId)).join("、");
   // 選び終えてからまとめて行う効果では、選ぶあいだ盤面が変わらず、先に選んだポケモンが盤面から読めない。
-  // ポケモンを選ぶ選択の `picked` は今の答えで置くカードなので、先の答えのぶんと分かる見出しにする。
+  // ポケモンを選ぶ選択の `picked` は今の答えで置くカードなので、先の答えのぶんと分かるように書く。
   const targets = (shape.pickedInPlay ?? [])
     .filter((each) => each.role === "pick")
     .map(

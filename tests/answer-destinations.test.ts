@@ -385,7 +385,7 @@ describe("効果の選択で選んだカードの行き先", () => {
       expect(attachedCount()).toBe(before + decided);
       return decided;
     });
-    // 選ぶ枚数が少なくても、つけ終えるまでの先読みが上限に届かない。3 枚より多く選ぶ効果も試したことを見る。
+    // 選ぶ枚数が少ないと、つけ終えるまで先読みしても上限に届かない。枚数の多い効果も試したことを見る。
     expect(Math.max(...most)).toBeGreaterThan(3);
   });
 
@@ -810,7 +810,7 @@ function atReturnedCopy(
 
 /**
  * 何枚かを選んで同時につける効果で、1 枚目のつける先を選ぶ局面。ここで選んでも、つけると決めるだけで盤面は
- * 変わらない。トレーナーズにはつける先を 1 匹だけ選ぶものしか無いので、ポケモンの効果から探す。
+ * 変わらない。
  */
 function planningAttaches(): Played[] {
   return basicsWith("好きなようにつける").flatMap(([pokemon, energy]) => {
@@ -863,7 +863,6 @@ function basicsWith(phrase: string): [CardDefId, CardDefId][] {
   });
 }
 
-/** そのポケモン 20 枚と基本エネルギー 40 枚。 */
 function monoDeck(pokemon: CardDefId, energy: CardDefId): CardDefId[] {
   const cards: CardDefId[] = [];
   while (cards.length < 20) cards.push(pokemon);
