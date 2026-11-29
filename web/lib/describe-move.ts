@@ -545,7 +545,19 @@ export function choicePrompt(context: MoveContext): string {
       ? ""
       : `（あと ${shape.remaining} ${unit}${shape.min === shape.max ? "" : "まで"}）`;
   const picked = (shape.picked ?? []).map((defId) => nameOf(cards, defId)).join("、");
-  return `${source.label}：${what}${left}。${picked === "" ? "" : `選んだカード: ${picked}`}`;
+  // 選び終えてからまとめて行う効果では、選ぶあいだ盤面が変わらず、先に選んだポケモンが盤面から読めない。
+  const targets = (shape.pickedInPlay ?? [])
+    .filter((each) => each.role === "pick")
+    .map(
+      ({ target, count }) =>
+        `${pokemonLabel(target, context, true)}${count > 1 ? `（${count} 回）` : ""}`,
+    )
+    .join("、");
+  const chosen = [
+    picked === "" ? "" : `選んだカード: ${picked}`,
+    targets === "" ? "" : `選んだポケモン: ${targets}`,
+  ];
+  return `${source.label}：${what}${left}。${chosen.filter(Boolean).join("。")}`;
 }
 
 /** `locateCard` のゾーンのうち、カードを選び出せるもの。 */

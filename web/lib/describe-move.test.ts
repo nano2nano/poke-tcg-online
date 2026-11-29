@@ -179,6 +179,28 @@ describe("choicePrompt", () => {
     );
   });
 
+  it("先に選んだポケモンを、選んだ回数と合わせて書く", () => {
+    ensureCards();
+    const match = newMatch("describe-move-picked-in-play");
+    finishSetup(match);
+    const view = viewFor(match, 0);
+    const active = view.self.active!;
+    const name = cardIndex()[active.stack.at(-1)!.defId]!.name;
+    const pickedInPlay = [{ target: active.inPlayId, role: "pick", count: 2 }];
+    const choice = {
+      choiceId: "c1",
+      owner: 0,
+      kind: "card-effect",
+      optional: false,
+      prompt: { kind: "selectInPlay", candidates: [] },
+      context: { ...shape, min: 0, max: 3, remaining: 1, pickedInPlay },
+    };
+    const cards = { ...cardIndex(), 選んだ: { name: "選んだカード" } } as unknown as CardTable;
+    expect(choicePrompt({ view: { ...view, choices: [choice] } as PlayerView, cards })).toBe(
+      `効果の元：ポケモンを選んでください（あと 1 匹まで）。選んだカード: 選んだカード。選んだポケモン: 自分のバトル場の${name}（2 回）`,
+    );
+  });
+
   it("カードやポケモンを選ぶのでなければ、枚数を書かない", () => {
     const confirm = { ...shape, max: null, remaining: null, picked: null };
     expect(promptFor({ kind: "confirm", count: 1 }, confirm)).toBe("効果の元：選んでください。");

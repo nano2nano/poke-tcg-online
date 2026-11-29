@@ -57,9 +57,9 @@ export type {
 
 /**
  * これも `src/index.ts` が公開していない。対戦準備で、ベンチの枠をエンジンと同じ値で出すのと、
- * 選択の候補のゾーンをエンジンと同じ読み方で引くのに要る。
+ * 選択の候補のゾーンをエンジンと同じ読み方で引くのと、つけると決めたカードの中身を引くのに要る。
  */
-export { benchCapacity, cardsInZone } from "../engine/src/engine/query.js";
+export { benchCapacity, cardsInZone, locateCard } from "../engine/src/engine/query.js";
 export { classifyDefId, listUnimplementedDefIds } from "../engine/src/coverage.js";
 export { registerPoolCards } from "../engine/src/cardpool/index.js";
 export { loadGeneratedCards } from "../engine/src/cardpool/generated-cards.js";

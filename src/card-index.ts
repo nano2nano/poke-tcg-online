@@ -20,6 +20,8 @@ export interface CardBrief {
   type?: string;
   stage?: "basic" | "stage1" | "stage2";
   attacks?: string[];
+  /** ワザに印刷されたダメージ。`attacks` と同じ並び。名前の同じワザでダメージの違うカードがある。 */
+  attackDamages?: string[];
   abilities?: string[];
   trainerKind?: "item" | "supporter" | "tool" | "stadium";
   /** 左右 2 枚で 1 つになるスタジアム。同じ名前の左右は、ほかの値では見分けられない。 */
@@ -73,6 +75,7 @@ export function briefOf(def: CardDef): CardBrief {
           type: def.type,
           stage: def.evolutionStage,
           attacks: def.attacks.map((attack) => attack.name),
+          attackDamages: def.attacks.map((attack) => attack.printedDamage),
           ...(def.abilities === undefined
             ? {}
             : { abilities: def.abilities.map((ability) => ability.name) }),
