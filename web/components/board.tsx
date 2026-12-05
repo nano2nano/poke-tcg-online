@@ -22,7 +22,8 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { LayoutGroup, motion } from "motion/react";
+// `motion/react` はレイアウトのコードをあとから取りにいき、届くまでの移動は動きが付かないまま終わる。
+import { LayoutGroup, motion } from "motion/react-sync";
 import type { CardInstance, SpectatorView } from "../../src/engine.js";
 import { imageUrl, releaseImage, takeImage } from "../lib/card-images.js";
 import { useCardData } from "../lib/cards.js";

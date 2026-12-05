@@ -1,4 +1,4 @@
-import { MotionConfig } from "motion/react";
+import { MotionConfig } from "motion/react-sync";
 import {
   createContext,
   use,

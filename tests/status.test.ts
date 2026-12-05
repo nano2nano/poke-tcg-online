@@ -17,8 +17,8 @@ describe("/api/status", () => {
     let settle: () => void = () => {};
     const settling = new Promise<void>((resolve) => (settle = resolve));
     const app = createApp({
-      accounts: {} as AccountStore,
-      deckStore: {} as DeckStore,
+      accounts: {} as unknown as AccountStore,
+      deckStore: {} as unknown as DeckStore,
       archive: { settle: () => settling, settled: () => settling } as unknown as MatchArchive,
       accountLimit: null,
     });
