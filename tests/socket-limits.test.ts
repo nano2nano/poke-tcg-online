@@ -107,9 +107,9 @@ describe("黙ったままの接続", () => {
     let nowMs = 0;
     // 接続と定期処理しか使わないので、保存先は持たせない。
     const app = createApp({
-      accounts: {} as AccountStore,
-      deckStore: {} as DeckStore,
-      archive: {} as MatchArchive,
+      accounts: {} as unknown as AccountStore,
+      deckStore: {} as unknown as DeckStore,
+      archive: {} as unknown as MatchArchive,
       now: () => nowMs,
       accountLimit: null,
     });

@@ -16,5 +16,16 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # 1 本ずつだと開いたままの PR が上限に達し、そこで新しい PR が止まる。メジャー以外は 1 本にまとめる。
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+        # 0.x と lint はマイナーでも通らなくなることがあり、まとめるとほかの更新まで止める。
+        exclude-patterns:
+          - "@dnd-kit/*"
+          - oxfmt
+          - oxlint*
     commit-message:
       prefix: deps
