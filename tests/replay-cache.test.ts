@@ -5,13 +5,12 @@
  * 比べる相手は、呼び出しごとに空の `ReplayCache` で初手から指し直した盤面である。
  */
 
-import { describe, expect, it } from "vitest";
-import type { Move } from "../src/engine.js";
-import { createRng, nextInt } from "../src/engine.js";
+import { describe, expect, it, vi } from "vitest";
+import { Game, type Move } from "../src/engine.js";
 import { toRecord, type MatchRecord } from "../src/log.js";
 import { frameAt, ReplayCache } from "../src/history.js";
 import { concede } from "../src/match.js";
-import { ensureCards, newMatch, playToEnd } from "./helpers.js";
+import { newMatch, playToEnd, seededUniform } from "./helpers.js";
 
 /**
  * 終わった対戦の記録。チェックポイントの間隔を何度かまたぐよう、40 手を越えるものを選ぶ。
@@ -41,18 +40,13 @@ function askedPlies(moveCount: number, rngSeed: number): number[] {
   plies.push(moveCount, moveCount + 5, 0);
   for (let ply = Math.min(moveCount, 40); ply >= 0; ply -= 3) plies.push(ply);
   for (const edge of [15, 16, 17, 31, 32, 33, 64]) if (edge <= moveCount) plies.push(edge);
-  let rng = createRng(rngSeed);
-  for (let index = 0; index < 30; index++) {
-    const [ply, next] = nextInt(rng, moveCount + 1);
-    rng = next;
-    plies.push(ply);
-  }
+  const uniform = seededUniform(rngSeed);
+  for (let index = 0; index < 30; index++) plies.push(Math.floor(uniform() * (moveCount + 1)));
   return plies;
 }
 
 describe("リプレイのキャッシュ", () => {
   it("どの順で頼んでも、初手から指し直したのと同じ盤面を返す", () => {
-    ensureCards();
     for (const [nonce, rngSeed] of [
       ["cache-1", 11],
       ["cache-2", 23],
@@ -68,14 +62,13 @@ describe("リプレイのキャッシュ", () => {
   });
 
   it("指せない地点をキャッシュに持ったあとも、持つ前と同じ答えを返す", () => {
-    ensureCards();
     const record = finishedRecord("cache-diverge", 31);
     const stopAt = 20;
     const broken: MatchRecord = {
       ...record,
       moves: record.moves.map((logged, index) =>
         index === stopAt
-          ? { ...logged, move: { type: "PlayBasic", cardInstanceId: "p0-999" } as Move }
+          ? { ...logged, move: { type: "chooseSpot", spot: 99 } as Move }
           : logged,
       ),
     };
@@ -91,13 +84,12 @@ describe("リプレイのキャッシュ", () => {
    * 同じ ID の食い違わない記録を読む。ID で引いていれば、途中で止まったまま返る。
    */
   it("同じ対戦 ID でも、中身の違う記録どうしでキャッシュを使い回さない", () => {
-    ensureCards();
     const record = finishedRecord("cache-same-id", 47);
     const broken: MatchRecord = {
       ...record,
       moves: record.moves.map((logged, index) =>
         index === 3
-          ? { ...logged, move: { type: "PlayBasic", cardInstanceId: "p0-999" } as Move }
+          ? { ...logged, move: { type: "chooseSpot", spot: 99 } as Move }
           : logged,
       ),
     };
@@ -110,7 +102,6 @@ describe("リプレイのキャッシュ", () => {
   });
 
   it("キャッシュの上限を越えても、盤面は変わらない", () => {
-    ensureCards();
     const records = [
       finishedRecord("cache-lru-1", 3),
       finishedRecord("cache-lru-2", 5),
@@ -122,6 +113,29 @@ describe("リプレイのキャッシュ", () => {
         const ply = Math.min(record.moves.length, 20 + round);
         expect(frameAt(record, ply, undefined, cache)).toEqual(fresh(record, ply));
       }
+    }
+  });
+
+  // キャッシュを置く理由そのもの。時間では測らない（手元と CI で速さが違う）。指した回数で数える。
+  it("1 手ずつ進むときも戻るときも、初手から指し直さない", () => {
+    const record = finishedRecord("cache-count", 59);
+    const cache = new ReplayCache();
+    frameAt(record, 40, undefined, cache);
+
+    const apply = vi.spyOn(Game.prototype, "apply");
+    const appliedFor = (ply: number): number => {
+      apply.mockClear();
+      frameAt(record, ply, undefined, cache);
+      return apply.mock.calls.length;
+    };
+    try {
+      // 最後に描いた 40 手目から 1 手。
+      expect(appliedFor(41)).toBe(1);
+      // 戻るときは、手前のチェックポイント（32 手目）から。
+      expect(appliedFor(33)).toBe(1);
+      expect(appliedFor(40)).toBe(7);
+    } finally {
+      apply.mockRestore();
     }
   });
 });

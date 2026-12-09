@@ -28,8 +28,6 @@ import { MatchArchive } from "./archive.js";
 import { cardImageRoute } from "./card-image.js";
 import { ensureSchema } from "./database.js";
 import { DeckStore } from "./decks.js";
-import { initEngine } from "./engine.js";
-import engineModule from "../wasm/pkg/ptcg_wasm_bg.wasm";
 
 declare const WebSocketPair: typeof WebSocketPairConstructor;
 
@@ -51,8 +49,6 @@ export default {
     return (await server.fetch(request as never)) as unknown as Response;
   },
 };
-
-initEngine(engineModule);
 
 /** アラームの間隔。置くたびに書き込み 1 行と数えられるので、降ろされるまでの 70 秒に収まる範囲で長く取る。 */
 const HOLD_MS = 60_000;

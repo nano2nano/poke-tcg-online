@@ -113,8 +113,8 @@ const CHECKPOINT_EVERY = 16;
 /** 覚えておく対戦の数。越えたら、いちばん長く読まれていないものから捨てる。 */
 const CACHED_REPLAYS = 32;
 
-/** ある手数まで進めた盤面と、そこで画面に出す値。 */
-interface Checkpoint {
+/** 最後に返した局面と、そこで画面に出した値。 */
+interface Shown {
   applied: number;
   game: Game;
   views: [View, View];
@@ -124,27 +124,16 @@ interface Checkpoint {
 }
 
 interface CachedReplay {
-  checkpoints: Map<number, Checkpoint>;
-  /** 最後に返した局面。1 手ずつ先へ辿るときは、ここから 1 手で済む。 */
-  latest: Checkpoint;
+  /** `CHECKPOINT_EVERY` 手ごとの盤面。前へ戻るときの出発点にする。 */
+  checkpoints: Map<number, Game>;
+  /** 1 手ずつ先へ辿るときは、ここから 1 手で済む。 */
+  latest: Shown;
   /** 記録の手を指せなかった手数。そこから先の盤面は作れない。 */
   divergedAt: number | null;
 }
 
-function checkpointOf(
-  game: Game,
-  applied: number,
-  beforeViews: [View, View] | null,
-  playedMove: Move | null,
-): Checkpoint {
-  return {
-    applied,
-    game,
-    views: [game.view(0), game.view(1)],
-    events: [game.events(0), game.events(1)],
-    beforeViews,
-    playedMove,
-  };
+function viewsOf(game: Game): [View, View] {
+  return [game.view(0), game.view(1)];
 }
 
 /**
@@ -165,24 +154,25 @@ export class ReplayCache {
       this.entries.set(key, found);
       return found;
     }
-    const start = checkpointOf(
-      startGame(record.seed, record.decks, record.firstPlayer),
-      0,
-      null,
-      null,
-    );
+    const start = startGame(record.seed, record.decks, record.firstPlayer);
     const entry: CachedReplay = {
       checkpoints: new Map([[0, start]]),
-      latest: start,
+      latest: {
+        applied: 0,
+        game: start.fork(),
+        views: viewsOf(start),
+        events: [start.events(0), start.events(1)],
+        beforeViews: null,
+        playedMove: null,
+      },
       divergedAt: null,
     };
     this.entries.set(key, entry);
     for (const [oldest, dropped] of this.entries) {
       if (this.entries.size <= this.capacity) break;
       this.entries.delete(oldest);
-      for (const game of new Set([dropped.latest, ...dropped.checkpoints.values()])) {
-        game.game.free();
-      }
+      dropped.latest.game.free();
+      for (const game of dropped.checkpoints.values()) game.free();
     }
     return entry;
   }
@@ -201,22 +191,15 @@ function contentKey(record: MatchRecord): string {
 
 const sharedCache = new ReplayCache();
 
-/** `target` 手以下で、いちばん近い覚えている局面。 */
-function nearest(entry: CachedReplay, target: number): Checkpoint {
-  let best = entry.checkpoints.get(0)!;
-  for (
-    let at = Math.floor(target / CHECKPOINT_EVERY) * CHECKPOINT_EVERY;
-    at >= 0;
-    at -= CHECKPOINT_EVERY
-  ) {
-    const found = entry.checkpoints.get(at);
-    if (found !== undefined) {
-      best = found;
-      break;
-    }
+/** `target` 手より手前で、いちばん近い覚えている盤面の写し。 */
+function forkBefore(entry: CachedReplay, target: number): { applied: number; game: Game } {
+  const { latest } = entry;
+  let at = Math.floor((target - 1) / CHECKPOINT_EVERY) * CHECKPOINT_EVERY;
+  while (!entry.checkpoints.has(at)) at -= CHECKPOINT_EVERY;
+  if (latest.applied < target && latest.applied > at) {
+    return { applied: latest.applied, game: latest.game.fork() };
   }
-  const latest = entry.latest;
-  return latest.applied <= target && latest.applied > best.applied ? latest : best;
+  return { applied: at, game: (entry.checkpoints.get(at) as Game).fork() };
 }
 
 /**
@@ -241,52 +224,62 @@ export function frameAt(
   const asked = Number.isNaN(ply) ? 0 : Math.floor(ply);
   const target = Math.max(0, Math.min(asked, record.moves.length));
   const entry = cache.entryFor(record);
-  const reachable = entry.divergedAt === null ? target : Math.min(target, entry.divergedAt);
 
-  let at = nearest(entry, reachable);
-  for (let index = at.applied; index < reachable; index++) {
-    const logged = record.moves[index];
-    if (logged === undefined) break;
-    // 覚えている局面の盤面は動かさない。写しを進める。
-    const game = at.game.fork();
+  // 指せない手に当たったら、そこを覚えて手前を作り直す。
+  while (entry.latest.applied !== reachable(entry, target)) advance(record, entry, target);
+
+  const shown = entry.latest;
+  return {
+    matchId: record.matchId,
+    ply: shown.applied,
+    moveCount: record.moves.length,
+    views: shown.views,
+    playedMove: shown.playedMove,
+    beforeViews: shown.beforeViews,
+    events: shown.events,
+    engineCommitDiffers: record.engine.commit !== fingerprint.commit,
+    divergedAt: entry.divergedAt !== null && target > entry.divergedAt ? entry.divergedAt : null,
+  };
+}
+
+function reachable(entry: CachedReplay, target: number): number {
+  return entry.divergedAt === null ? target : Math.min(target, entry.divergedAt);
+}
+
+/** `entry.latest` を `target` 手（指せない手があればその手前）の局面にする。指せない手に当たったら、覚えて戻る。 */
+function advance(record: MatchRecord, entry: CachedReplay, target: number): void {
+  const goal = reachable(entry, target);
+  if (goal === 0) {
+    const start = entry.checkpoints.get(0) as Game;
+    show(entry, { applied: 0, game: start.fork(), beforeViews: null, playedMove: null });
+    return;
+  }
+  const { applied, game } = forkBefore(entry, goal);
+  let beforeViews: [View, View] | null = null;
+  for (let index = applied; index < goal; index++) {
+    const logged = record.moves[index] as MatchRecord["moves"][number];
+    if (index === goal - 1) beforeViews = viewsOf(game);
     try {
       game.apply(logged.seat, logged.move);
     } catch (error) {
       console.warn(`${record.matchId} の ${index} 手目を指せなかった:`, error);
       game.free();
       entry.divergedAt = index;
-      break;
+      return;
     }
-    const previous = at;
-    at = checkpointOf(game, index + 1, previous.views, logged.move);
-    if (at.applied % CHECKPOINT_EVERY === 0) entry.checkpoints.set(at.applied, at);
-    release(entry, previous);
+    if ((index + 1) % CHECKPOINT_EVERY === 0 && !entry.checkpoints.has(index + 1)) {
+      entry.checkpoints.set(index + 1, game.fork());
+    }
   }
-  if (entry.latest !== at) {
-    const previous = entry.latest;
-    entry.latest = at;
-    release(entry, previous);
-  }
-
-  const divergedAt =
-    entry.divergedAt !== null && target > entry.divergedAt ? entry.divergedAt : null;
-  return {
-    matchId: record.matchId,
-    ply: at.applied,
-    moveCount: record.moves.length,
-    views: at.views,
-    playedMove: at.playedMove,
-    beforeViews: at.beforeViews,
-    events: at.events,
-    engineCommitDiffers: record.engine.commit !== fingerprint.commit,
-    divergedAt,
-  };
+  const playedMove = (record.moves[goal - 1] as MatchRecord["moves"][number]).move;
+  show(entry, { applied: goal, game, beforeViews, playedMove });
 }
 
-/** 覚えておく局面でなくなった盤面を返す。 */
-function release(entry: CachedReplay, checkpoint: Checkpoint): void {
-  if (entry.latest === checkpoint || entry.checkpoints.get(checkpoint.applied) === checkpoint) {
-    return;
-  }
-  checkpoint.game.free();
+function show(entry: CachedReplay, at: Omit<Shown, "views" | "events">): void {
+  entry.latest.game.free();
+  entry.latest = {
+    ...at,
+    views: viewsOf(at.game),
+    events: [at.game.events(0), at.game.events(1)],
+  };
 }

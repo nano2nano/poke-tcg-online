@@ -1,59 +1,28 @@
-/**
- * テストの共通の足場。ランダムな合法手で 1 対戦を最後まで指す。
- *
- * エンジンへ触れるのは `src/engine.ts` 経由だけにする。テストの都合で
- * `engine/` の内部を直に読むと、エンジンの取り込み方を変えたときに直す場所が増える。
- */
+/** テストの共通の足場。ランダムな合法手で 1 対戦を最後まで指す。 */
 
-import type {
-  CardDef,
-  CardDefId,
-  DeckList,
-  DomainEvent,
-  GameState,
-  Move,
-  Player,
-  Viewer,
-} from "../src/engine.js";
-import {
-  createRng,
-  legalMoves,
-  loadGeneratedCards,
-  nextInt,
-  registerPoolCards,
-} from "../src/engine.js";
+import { catalog, type CardDefId, type CardEntry, type Move, type Player } from "../src/engine.js";
+import type { DeckList } from "../src/deck.js";
 import { sampleDeck } from "../src/sample-deck.js";
 import { commitSeed } from "../src/fingerprint.js";
-import { createMatch, submitMove, toMove, type Match } from "../src/match.js";
+import { createMatch, deciders, legalMovesFor, submitMove, type Match } from "../src/match.js";
 import type { MatchRegistry } from "../src/registry.js";
 
-let registered = false;
-
-/** カードの登録は 1 プロセスに 1 回で足りる。 */
-export function ensureCards(): void {
-  if (registered) return;
-  registerPoolCards();
-  registered = true;
-}
-
-/** 検査を通る 60 枚を 2 つ。登録済みのカードから実行時に組む（`src/sample-deck.ts`）。 */
+/** 検査を通る 60 枚を 2 つ。エンジンのカードの一覧から実行時に組む（`src/sample-deck.ts`）。 */
 export function legalDecks(): [DeckList, DeckList] {
-  ensureCards();
   return [sampleDeck(), sampleDeck()];
 }
 
-/** 登録済みのカードから 1 つ拾う。テストが `defId` を書き写さないためのヘルパー。 */
-function findDefId(matches: (def: CardDef) => boolean): CardDefId {
-  ensureCards();
-  const found = [...loadGeneratedCards()]
+/** エンジンのカードの一覧から 1 つ拾う。テストが `defId` を書き写さないためのヘルパー。 */
+export function findDefId(matches: (card: CardEntry) => boolean): CardDefId {
+  const found = [...catalog().cards]
     .sort((a, b) => (a.defId < b.defId ? -1 : 1))
     .find(matches);
-  if (found === undefined) throw new Error("条件に合うカードが登録されていない");
+  if (found === undefined) throw new Error("条件に合うカードがカードの一覧に無い");
   return found.defId;
 }
 
 export function basicEnergyDefId(): CardDefId {
-  return findDefId((def) => def.kind === "energy" && def.basic);
+  return findDefId((card) => card.kind === "basicEnergy");
 }
 
 /** `firstPlayer` を省くと、コイントスに勝った座席が先攻になる。 */
@@ -86,23 +55,37 @@ export function startTossed(registry: MatchRegistry, nowMs = 0): Match[] {
     );
 }
 
+/** 決める座席のうち若いほう。対戦が終わっていれば null。 */
+export function toMove(match: Match): Player | null {
+  return deciders(match)[0] ?? null;
+}
+
+/** 決める座席のうち若いほうと、その選べる行動。対戦が終わっていれば null。 */
+export function nextToMove(match: Match): { seat: Player; legal: Move[] } | null {
+  const seat = deciders(match)[0];
+  if (seat === undefined) return null;
+  const legal = legalMovesFor(match, seat);
+  if (legal === null) throw new Error("決める座席に選べる行動が無い");
+  return { seat, legal };
+}
+
 /** 対戦の準備を、どちらも最初の合法手で済ませる。最初の番の手を持つ局面になる。 */
 export function finishSetup(match: Match): void {
-  while (match.state.phase === "setup") {
-    const mover = toMove(match);
-    if (mover === null) throw new Error("準備のあいだに手番の座席が無い");
-    const result = submitMove(match, mover, match.version, legalMoves(match.state)[0]!, 0);
+  while (match.game.view("spectator").setup) {
+    const next = nextToMove(match);
+    if (next === null) throw new Error("準備のあいだに決める座席が無い");
+    const result = submitMove(match, next.seat, match.version, next.legal[0] as Move, 0);
     if (!result.ok) throw new Error(`準備の手が通らない: ${JSON.stringify(result)}`);
   }
 }
 
 export interface PlayOptions {
-  /** 1 手ごとに呼ぶ。漏洩の検査はここに差し込む。 */
-  inspect?: (match: Match, seat: Player) => void;
+  /** 1 手ごとに、適用する前に呼ぶ。 */
+  inspect?: (match: Match) => void;
   /** 手の数の上限。越えたら打ち切る（決着しない構成でテストが止まらないように）。 */
   maxMoves?: number;
-  /** 1 手を適用するたびに、適用前の局面と出たイベントを添えて呼ぶ。イベントの漏洩の検査に使う。 */
-  applied?: (before: GameState, match: Match, events: DomainEvent[]) => void;
+  /** 1 手を適用するたびに呼ぶ。 */
+  applied?: (match: Match, seat: Player, move: Move) => void;
 }
 
 export interface PlayedMatch {
@@ -111,63 +94,33 @@ export interface PlayedMatch {
   finished: boolean;
 }
 
+/** 種から決まる乱数（mulberry32）。同じ種なら同じ対戦になる。 */
+export function seededUniform(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
 /** ランダムな合法手で対戦を進める。`submitMove` を通すので、サーバ側の検査も一緒に踏む。 */
 export function playToEnd(match: Match, rngSeed: number, options: PlayOptions = {}): PlayedMatch {
   const maxMoves = options.maxMoves ?? 4000;
-  let rng = createRng(rngSeed);
-  const nowMs = match.turnStartedAtMs;
+  const uniform = seededUniform(rngSeed);
   let moves = 0;
 
   for (;;) {
-    const mover = toMove(match);
-    if (mover === null) return { match, moves, finished: true };
+    const next = nextToMove(match);
+    if (next === null) return { match, moves, finished: true };
     if (moves >= maxMoves) return { match, moves, finished: false };
 
-    for (const seat of [0, 1] as Player[]) options.inspect?.(match, seat);
-
-    const legal = legalMoves(match.state);
-    const [index, next] = nextInt(rng, legal.length);
-    rng = next;
-    const before = match.state;
-    const outcome = submitMove(match, mover, match.version, legal[index] as Move, nowMs);
+    options.inspect?.(match);
+    const move = next.legal[Math.floor(uniform() * next.legal.length)] as Move;
+    const outcome = submitMove(match, next.seat, match.version, move, 0);
     if (!outcome.ok) throw new Error(`合法手が拒否された: ${outcome.reason}`);
-    options.applied?.(before, match, outcome.events);
+    options.applied?.(match, next.seat, move);
     moves += 1;
   }
-}
-
-/**
- * ある宛先から見て中身が隠れているカードのインスタンス ID （4.2 節の「隠れているカード」）。
- * 観戦者はどちらの手札の持ち主でもないので、両者の手札が入る。
- */
-export function hiddenInstanceIds(state: GameState, viewer: Viewer): Set<string> {
-  const hidden = new Set<string>();
-  for (const player of [0, 1] as Player[]) {
-    const side = state.players[player];
-    // 山札とサイドは両者から隠れている。オモテのサイドもインスタンス ID は出さない
-    // （`playerView` の `faceUpPrizes` は位置と `defId` だけを運ぶ）。
-    for (const card of side.deck) hidden.add(card.instanceId);
-    for (const card of side.prizes) hidden.add(card.instanceId);
-    if (player !== viewer) for (const card of side.hand) hidden.add(card.instanceId);
-  }
-  return hidden;
-}
-
-/**
- * ある宛先から見て正体の分からないカード。`hiddenInstanceIds` と違い、オモテのサイドを除く。
- *
- * イベントの検査に使う。オモテのサイドは位置も正体も両者へ公開されている（コア SPEC §9.3）ので、
- * それを取った `prize-taken` がカードを運ぶのは漏洩ではない。
- */
-export function concealedInstanceIds(state: GameState, viewer: Viewer): Set<string> {
-  const concealed = new Set<string>();
-  for (const player of [0, 1] as Player[]) {
-    const side = state.players[player];
-    const faceUp = new Set(side.revealedPrizes);
-    for (const card of side.deck) concealed.add(card.instanceId);
-    for (const card of side.prizes)
-      if (!faceUp.has(card.instanceId)) concealed.add(card.instanceId);
-    if (player !== viewer) for (const card of side.hand) concealed.add(card.instanceId);
-  }
-  return concealed;
 }

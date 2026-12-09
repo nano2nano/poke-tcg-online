@@ -10,14 +10,14 @@ import { commitSeed, engineFingerprint, verifySeedCommitment } from "../src/fing
 
 describe("エンジンの指紋", () => {
   // 取り込み方を変えたときにパスが外れると "unknown" へ落ち、再生の拒否が黙って無効になる。
-  it("カードデータのハッシュが埋まっている", () => {
+  it("エンジンの commit とカードの表の指紋が埋まっている", () => {
     const fingerprint = engineFingerprint();
-    expect(fingerprint.cardDataSha256).not.toBe("unknown");
-    expect(fingerprint.cardDataSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(fingerprint.commit).toMatch(/^[0-9a-f]{40}(-dirty)?$/);
+    expect(fingerprint.cardTable).toMatch(/^[0-9a-f]{16,}$/);
   });
 
   it("再生の解釈を選ぶための版番号を持つ", () => {
-    expect(engineFingerprint().replaySchemaVersion).toBeGreaterThanOrEqual(2);
+    expect(engineFingerprint().replaySchemaVersion).toBeGreaterThanOrEqual(5);
   });
 });
 
@@ -36,8 +36,7 @@ describe("シャッフルのコミット", () => {
     expect(verifySeedCommitment({ ...commitment, seed: `${commitment.seed}0` })).toBe(false);
   });
 
-  // 数値で持つと、整数で配れる幅が 2^53 で頭打ちになる（仕様 9 節）。
-  it("seed は 16 進 32 桁の文字列である", () => {
-    expect(commitSeed("さらにべつの nonce").seed).toMatch(/^[0-9a-f]{32}$/);
+  it("seed はエンジンが受ける幅の、16 進 64 桁の文字列である", () => {
+    expect(commitSeed("さらにべつの nonce").seed).toMatch(/^[0-9a-f]{64}$/);
   });
 });

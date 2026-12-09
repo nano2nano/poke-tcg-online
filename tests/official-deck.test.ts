@@ -5,20 +5,17 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { CardDef } from "../src/engine.js";
-import { loadGeneratedCards } from "../src/engine.js";
+import { catalog, type CardEntry } from "../src/engine.js";
 import { resolveOfficialDeck } from "../src/official-deck.js";
 import { sampleDeck } from "../src/sample-deck.js";
-import { ensureCards } from "./helpers.js";
 
-let cardIdIndex: Map<string, CardDef[]> | null = null;
+let cardIdIndex: Map<string, CardEntry[]> | null = null;
 
 /** カード ID → それを収録に持つ定義。 */
-function byCardId(): Map<string, CardDef[]> {
+function byCardId(): Map<string, CardEntry[]> {
   if (cardIdIndex !== null) return cardIdIndex;
-  ensureCards();
-  const built = new Map<string, CardDef[]>();
-  for (const def of loadGeneratedCards()) {
+  const built = new Map<string, CardEntry[]>();
+  for (const def of catalog().cards) {
     for (const print of def.prints) {
       built.set(print.cardID, [...(built.get(print.cardID) ?? []), def]);
     }
@@ -28,7 +25,7 @@ function byCardId(): Map<string, CardDef[]> {
 }
 
 /** その定義だけが持つカード ID。再録のあるカードは、どの収録の ID からも同じ定義に決まる。 */
-function cardIdsOf(def: CardDef): string[] {
+function cardIdsOf(def: CardEntry): string[] {
   return def.prints
     .map((print) => print.cardID)
     .filter((cardId) => byCardId().get(cardId)?.length === 1);
@@ -36,12 +33,11 @@ function cardIdsOf(def: CardDef): string[] {
 
 describe("公式のデッキコードの解決", () => {
   it("カード ID と枚数を、受け取った順の defId と枚数にする", () => {
-    ensureCards();
     const counts = new Map<string, number>();
     for (const defId of sampleDeck().cards) counts.set(defId, (counts.get(defId) ?? 0) + 1);
-    const defs = new Map(loadGeneratedCards().map((def) => [def.defId, def]));
+    const defs = new Map(catalog().cards.map((def) => [def.defId, def]));
     const cards = [...counts].map(([defId, count]) => ({
-      cardId: cardIdsOf(defs.get(defId) as CardDef)[0] as string,
+      cardId: cardIdsOf(defs.get(defId) as CardEntry)[0] as string,
       count,
     }));
 
@@ -52,7 +48,7 @@ describe("公式のデッキコードの解決", () => {
   });
 
   it("再録の古い収録の ID でも、同じ定義に決まり、枚数をまとめる", () => {
-    const def = loadGeneratedCards().find((candidate) => cardIdsOf(candidate).length > 1);
+    const def = catalog().cards.find((candidate) => cardIdsOf(candidate).length > 1);
     if (def === undefined) throw new Error("再録のあるカードが無い");
     const [older, newer] = cardIdsOf(def) as [string, string];
 
@@ -65,7 +61,7 @@ describe("公式のデッキコードの解決", () => {
   });
 
   it("エンジンに無いカード ID は、枚数をつけて返し、決まったぶんは捨てない", () => {
-    const known = loadGeneratedCards().find((def) => cardIdsOf(def).length > 0) as CardDef;
+    const known = catalog().cards.find((def) => cardIdsOf(def).length > 0) as CardEntry;
     const missing = String(Math.max(...[...byCardId().keys()].map(Number)) + 1);
 
     const result = resolveOfficialDeck([

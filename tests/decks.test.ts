@@ -9,13 +9,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureSchema } from "../src/database.js";
 import { DECK_LIMIT, DECK_NOT_FOUND, TOO_MANY_DECKS } from "../src/decks.js";
 import { sampleDeck } from "../src/sample-deck.js";
-import { ensureCards } from "./helpers.js";
+
 import { startWorker, type TestWorker } from "./worker.js";
 
 let worker: TestWorker;
 
 beforeAll(async () => {
-  ensureCards();
   worker = await startWorker({ ACCOUNT_BURST: "0" });
 });
 

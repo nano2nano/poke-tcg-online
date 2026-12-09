@@ -2,15 +2,15 @@
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountStore } from "../src/accounts.js";
-import { botFromBytes, presetDeck, type Bot } from "../src/bots.js";
-import { encodePpoWeights, newPpoWeightsFile, type DeckList } from "../src/engine.js";
+import { randomBot, type Bot } from "../src/bots.js";
+import type { DeckList } from "../src/deck.js";
 import { MatchHub, type SeatSocket } from "../src/hub.js";
 import { BOT_WATCH_FULL, BOT_WATCH_LIMIT, BOT_WATCH_LIVE, Lobby } from "../src/lobby.js";
 import type { MatchRecord } from "../src/log.js";
 import { concede, viewFor, type Match } from "../src/match.js";
 import type { ServerMessage } from "../src/protocol.js";
 import { MatchRegistry } from "../src/registry.js";
-import { ensureCards, startTossed } from "./helpers.js";
+import { legalDecks, startTossed } from "./helpers.js";
 import { startStorage } from "./worker.js";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -20,10 +20,9 @@ let bot: Bot;
 let decks: [DeckList, DeckList];
 
 beforeAll(async () => {
-  ensureCards();
   storage = await startStorage();
-  bot = botFromBytes("g0", encodePpoWeights(newPpoWeightsFile("test-bot")));
-  decks = [presetDeck("dragapult-28731")!, presetDeck("alakazam-dudunsparce-72073")!];
+  bot = randomBot();
+  decks = legalDecks();
 });
 
 afterAll(async () => {
@@ -90,7 +89,7 @@ describe("AI どうしの対戦", () => {
 
     const record = arena.finished.at(-1);
     expect(record?.matchId).toBe(match.matchId);
-    expect(record?.seats.map((seat) => seat.bot?.name)).toEqual(["g0", "g0"]);
+    expect(record?.seats.map((seat) => seat.bot?.name)).toEqual(["random", "random"]);
     expect(record?.moves.every((move) => move.source === "bot")).toBe(true);
     expect(arena.registry.bySpectatorToken(spectatorToken)).toBeUndefined();
   });
@@ -127,7 +126,7 @@ describe("AI どうしの対戦", () => {
     for (const delta of deltas) {
       expect(delta.seatViews?.map((view) => view.viewer)).toEqual([0, 1]);
       // 手札の中身が、座席の側の射影として両座席ぶん届く。
-      expect(delta.seatViews?.every((view) => Array.isArray(view.self.hand))).toBe(true);
+      expect(delta.seatViews?.map((view, seat) => view.players[seat]?.hand)).not.toContain(null);
     }
     const ended = watcher.messages.at(-1);
     expect(ended?.t === "spectator-ended" && ended.seatViews?.length).toBe(2);
@@ -136,7 +135,7 @@ describe("AI どうしの対戦", () => {
   it("同じ AI どうしは、表示名で卓のどちらか見分けられる", async () => {
     const arena = newArena();
     const { match } = await opened(arena);
-    expect(match.seats.map((seat) => seat.displayName)).toEqual(["AI g0（1）", "AI g0（2）"]);
+    expect(match.seats.map((seat) => seat.displayName)).toEqual(["AI random（1）", "AI random（2）"]);
     concede(match, 0, 0);
     arena.hub.endMatch(match);
   });
@@ -159,15 +158,6 @@ describe("AI どうしの対戦を立てる", () => {
     concede(match, 0, 0);
     arena.hub.endMatch(match);
     expect(arena.lobby.watchBots(account, [bot, bot], decks).ok).toBe(true);
-  });
-
-  it("重みを読んでいるあいだは、同じ人の次の要求を断る", async () => {
-    const arena = newArena();
-    const { account } = await arena.accounts.create("見る人", 0);
-    arena.lobby.holdWatch(account.playerId);
-    expect(arena.lobby.refuseWatch(account, decks)).toMatchObject({ code: BOT_WATCH_LIVE });
-    arena.lobby.releaseWatch(account.playerId);
-    expect(arena.lobby.refuseWatch(account, decks)).toBeNull();
   });
 
   it("サーバ全体で上限まで動いていれば断る", async () => {

@@ -8,13 +8,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { startWorker, type TestWorker } from "./worker.js";
-import { ensureCards, legalDecks } from "./helpers.js";
+import { legalDecks } from "./helpers.js";
 
 let worker: TestWorker;
 let base: string;
 
 beforeAll(async () => {
-  ensureCards();
   worker = await startWorker({ ACCOUNT_BURST: "0" });
   base = worker.host;
 });
@@ -108,20 +107,14 @@ const MALFORMED: unknown[] = [
   { t: "しらない" },
   { t: "move" },
   { t: "move", stateVersion: 0 },
-  { t: "move", stateVersion: "0", move: { type: "EndTurn" } },
-  { t: "move", stateVersion: -1, move: { type: "EndTurn" } },
-  { t: "move", stateVersion: 1.5, move: { type: "EndTurn" } },
+  { t: "move", stateVersion: "0", move: { type: "endTurn" } },
+  { t: "move", stateVersion: -1, move: { type: "endTurn" } },
+  { t: "move", stateVersion: 1.5, move: { type: "endTurn" } },
   { t: "move", stateVersion: 0, move: null },
-  { t: "move", stateVersion: 0, move: "EndTurn" },
+  { t: "move", stateVersion: 0, move: "endTurn" },
   { t: "move", stateVersion: 0, move: [] },
-  { t: "move", stateVersion: 0, move: { type: "EndTurn" }, offered: "ぜんぶ" },
-  { t: "move", stateVersion: 0, move: { type: "EndTurn" }, offered: [-1] },
-  { t: "setup" },
-  { t: "setup", active: "p0-1" },
-  { t: "setup", active: 1, bench: [] },
-  { t: "setup", active: "p0-1", bench: "p0-2" },
-  { t: "setup", active: "p0-1", bench: [2] },
-  { t: "setup", active: "p0-1", bench: Array.from({ length: 9 }, (_, i) => `p0-${i + 2}`) },
+  { t: "move", stateVersion: 0, move: { type: "endTurn" }, offered: "ぜんぶ" },
+  { t: "move", stateVersion: 0, move: { type: "endTurn" }, offered: [-1] },
   { t: "turn-order" },
   { t: "turn-order", first: "はい" },
 ];
@@ -175,76 +168,34 @@ describe("座席から届く 1 通", () => {
   });
 });
 
-describe("対戦準備をまとめて出す 1 通", () => {
-  /** 当たる対戦に会うまでに作る数は seed しだいなので、上限の回数まで探しても時間切れにならないようにする。 */
+describe("対戦準備", () => {
+  /** 引き直しが起きるかは seed で決まる。起きる対戦に会うまで作るので、時間切れにならないようにする。 */
   const search = { timeout: 30_000 };
 
-  it("手番でない座席からも受け取り、両座席がそろったところで局面が動く", search, async () => {
-    let seats: Opened[] = [];
-    let syncs: Record<string, any>[] = [];
-    // 片方だけが引き直す対戦では、引き直す側はまだまとめて出せない。両座席が出せる対戦を使う。
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const tokens = await seatTokens(`まとめて-${attempt}`);
-      seats = await open(tokens);
+  it("引き直すときに見せた手札が、両座席へ同じ形で届く", search, async () => {
+    let revealed: { player: number }[] = [];
+    for (let attempt = 0; attempt < 30 && revealed.length === 0; attempt += 1) {
+      const seats = await open(await seatTokens(`ひきなおし-${attempt}`));
       for (const seat of seats) seat.socket.send(JSON.stringify({ t: "hello" }));
-      syncs = await Promise.all(seats.map((seat) => seat.next()));
-      if (syncs.every((sync) => sync.setup?.kind === "choose")) break;
+      let latest = await Promise.all(seats.map((seat) => seat.next()));
+      while (latest[0]!.view.setup) {
+        const mover = latest.findIndex((message) => message.legalMoves !== null);
+        seats[mover]!.socket.send(
+          JSON.stringify({
+            t: "move",
+            stateVersion: latest[mover]!.stateVersion,
+            move: latest[mover]!.legalMoves[0],
+          }),
+        );
+        latest = await Promise.all(seats.map((seat) => seat.next()));
+        for (const delta of latest) expect(delta.t).toBe("delta");
+        if (latest[0]!.view.setup) {
+          expect(latest[0]!.mulligans).toEqual(latest[1]!.mulligans);
+          revealed = latest[0]!.mulligans;
+        }
+      }
       for (const seat of seats) seat.socket.close();
     }
-    expect(syncs.map((sync) => sync.setup?.kind)).toEqual(["choose", "choose"]);
-
-    const mover = syncs.findIndex((sync) => sync.legalMoves !== null);
-    const waiter = 1 - mover;
-    const early = syncs[waiter]!.setup;
-    seats[waiter]!.socket.send(JSON.stringify({ t: "setup", active: early.active[0], bench: [] }));
-    const held = await seats[waiter]!.next();
-    expect(held.t).toBe("sync");
-    expect(held.setup).toEqual({ kind: "submitted", active: early.active[0], bench: [] });
-    expect(held.stateVersion).toBe(0);
-
-    const own = syncs[mover]!.setup;
-    seats[mover]!.socket.send(JSON.stringify({ t: "setup", active: own.active[0], bench: [] }));
-    for (const seat of seats) {
-      const delta = await seat.next();
-      expect(delta.t).toBe("delta");
-      expect(delta.view.phase).not.toBe("setup");
-      expect(delta.setup).toBeNull();
-    }
-    for (const seat of seats) seat.socket.close();
-  });
-
-  it("片方だけが引き直す対戦では、見せた手札が両座席へ同じ形で届く", search, async () => {
-    let seats: Opened[] = [];
-    let syncs: Record<string, any>[] = [];
-    // どちらが引き直すかは seed で決まる。片方だけがまとめて出せない対戦を探す。
-    // 最初の手札で両者ともたねが無いと、両者の引き直しがすでに済んでいるので、それも外す。
-    let found = false;
-    for (let attempt = 0; attempt < 30 && !found; attempt += 1) {
-      const tokens = await seatTokens(`ひきなおし-${attempt}`);
-      seats = await open(tokens);
-      for (const seat of seats) seat.socket.send(JSON.stringify({ t: "hello" }));
-      syncs = await Promise.all(seats.map((seat) => seat.next()));
-      const kinds = new Set(syncs.map((sync) => sync.setup?.kind ?? null));
-      const fresh = syncs.every((sync) => sync.mulligans.length === 0);
-      found = kinds.has("choose") && kinds.has(null) && fresh;
-      if (!found) for (const seat of seats) seat.socket.close();
-    }
-    if (!found) throw new Error("片方だけが引き直す対戦が見つからない");
-    const ahead = syncs.findIndex((sync) => sync.setup?.kind === "choose");
-    const lacker = 1 - ahead;
-    expect(syncs[lacker]!.setup).toBeNull();
-    expect(syncs.map((sync) => sync.mulligans)).toEqual([[], []]);
-
-    const plan = syncs[ahead]!.setup;
-    seats[ahead]!.socket.send(JSON.stringify({ t: "setup", active: plan.active[0], bench: [] }));
-    const deltas = await Promise.all(seats.map((seat) => seat.next()));
-    for (const delta of deltas) expect(delta.t).toBe("delta");
-    expect(deltas[0]!.mulligans).toEqual(deltas[1]!.mulligans);
-    // マリガンが 1 度で済むとは限らないが、見せるのは引き直す側だけである。
-    const shown = deltas[0]!.mulligans.map((reveal: { player: number }) => reveal.player);
-    expect(shown.length).toBeGreaterThan(0);
-    expect(shown.every((player: number) => player === lacker)).toBe(true);
-
-    for (const seat of seats) seat.socket.close();
+    expect(revealed.length).toBeGreaterThan(0);
   });
 });
