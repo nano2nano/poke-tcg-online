@@ -1,12 +1,16 @@
-# エンジン（private な submodule）を deploy key で取る。verify と deploy の両方の job が使う。
+# エンジン（private な submodule）を deploy key で取り、Rust 版を WASM にビルドする。
+# verify と deploy の両方の job が使う。
 #
 # リポジトリ自身の checkout は呼ぶ側で、既定のトークンで済ませておくこと。鍵が要るのは
 # submodule の 1 行だけで、範囲をそこへ閉じる。
 name: エンジンを取る
-description: deploy key で engine/ の submodule を取る
+description: deploy key で engine/ と engine-rust/ の submodule を取り、wasm/ をビルドする
 inputs:
   deploy-key:
     description: poke-tcg-engine を読める deploy key（SSH 秘密鍵）
+    required: true
+  rust-deploy-key:
+    description: poke-tcg-engine-rust を読める deploy key（SSH 秘密鍵）
     required: true
 runs:
   using: composite
@@ -15,18 +19,19 @@ runs:
       shell: bash
       env:
         ENGINE_DEPLOY_KEY: ${{ inputs.deploy-key }}
+        ENGINE_RUST_DEPLOY_KEY: ${{ inputs.rust-deploy-key }}
         IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
         ACTOR: ${{ github.actor }}
       run: |
-        if [ -n "$ENGINE_DEPLOY_KEY" ]; then
+        if [ -n "$ENGINE_DEPLOY_KEY" ] && [ -n "$ENGINE_RUST_DEPLOY_KEY" ]; then
           exit 0
         fi
         if [ "$ACTOR" = "dependabot[bot]" ]; then
-          echo "::error::dependabot が起こした実行には Actions のシークレットが渡らない。Settings > Secrets and variables > Dependabot にも同じ名前で同じ deploy key を登録すること。"
+          echo "::error::dependabot が起こした実行には Actions のシークレットが渡らない。Settings > Secrets and variables > Dependabot にも、ENGINE_DEPLOY_KEY と ENGINE_RUST_DEPLOY_KEY を同じ名前で登録すること。"
         elif [ "$IS_FORK" = "true" ]; then
           echo "::error::fork から来た PR にはシークレットが渡らないため、エンジン（private な submodule）を取得できない。この PR を検査するには、同じ変更をこのリポジトリのブランチへ push すること。"
         else
-          echo "::error::ENGINE_DEPLOY_KEY が空。Settings > Secrets and variables > Actions に、poke-tcg-engine を読める deploy key（SSH 秘密鍵）を同じ名前で登録すること。"
+          echo "::error::ENGINE_DEPLOY_KEY か ENGINE_RUST_DEPLOY_KEY が空。Settings > Secrets and variables > Actions に、poke-tcg-engine と poke-tcg-engine-rust を読める deploy key（SSH 秘密鍵）をそれぞれの名前で登録すること。"
         fi
         exit 1
 
@@ -53,3 +58,27 @@ runs:
           submodule update --init --depth 1 engine
         test -f engine/package.json \
           || { echo "::error::engine/ が空のまま。submodule の取得に失敗している"; exit 1; }
+
+    # deploy key は 1 つのリポジトリにしか効かない。GitHub は agent が最初に出した鍵で相手を決めるので、
+    # 2 つ載せたままだと、先の鍵で認証されて Rust 版が読めない。載せ替えてから取る。
+    - name: Rust 版エンジン（submodule）を取る
+      shell: bash
+      env:
+        ENGINE_RUST_DEPLOY_KEY: ${{ inputs.rust-deploy-key }}
+      run: |
+        ssh-add -D
+        ssh-add - <<< "$ENGINE_RUST_DEPLOY_KEY"
+        git -c url."git@github.com:".insteadOf=https://github.com/ \
+          submodule update --init --depth 1 engine-rust
+        test -f engine-rust/Cargo.toml \
+          || { echo "::error::engine-rust/ が空のまま。submodule の取得に失敗している"; exit 1; }
+        ssh-add -D
+
+    # 版は wasm/rust-toolchain.toml と wasm/Cargo.toml の wasm-bindgen に合わせる。
+    - name: Rust 版エンジンを WASM にビルドする
+      shell: bash
+      working-directory: wasm
+      run: |
+        rustup toolchain install
+        cargo install wasm-bindgen-cli --version 0.2.130 --locked
+        cd .. && npm run engine:build

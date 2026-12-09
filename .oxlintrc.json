@@ -9,7 +9,7 @@
   "env": {
     "es2024": true
   },
-  "ignorePatterns": ["engine/**", "dist/**", "web/routeTree.gen.ts"],
+  "ignorePatterns": ["engine/**", "engine-rust/**", "wasm/**", "dist/**", "web/routeTree.gen.ts"],
   "rules": {
     // JSX の変換は React を import しなくてよい形（`web/tsconfig.json` の `jsx: "react-jsx"`）。
     "react/react-in-jsx-scope": "off",

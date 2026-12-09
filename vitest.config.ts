@@ -13,5 +13,6 @@ export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts", "web/**/*.test.ts"],
     globalSetup: ["tests/global-setup.ts"],
+    setupFiles: ["tests/setup-engine.ts"],
   },
 });
