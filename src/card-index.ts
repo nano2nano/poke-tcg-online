@@ -81,6 +81,9 @@ export function briefOf(card: CardEntry): CardBrief {
         }
       : {}),
     ...(trainer ? { trainerKind: card.kind } : {}),
+    ...(trainer && card.toolAttacks.length > 0
+      ? { attacks: card.toolAttacks.map((attack) => attack.name) }
+      : {}),
     ...(card.half === null ? {} : { stadiumHalf: card.half }),
     ...(card.kind === "basicEnergy" ? { basicEnergy: true } : {}),
     ...(card.aceSpec ? { aceSpec: true } : {}),

@@ -4,46 +4,34 @@ import { useState } from "react";
 import type { WatchOutcome } from "../../src/lobby.js";
 import { accountKey, accountQuery, storedSecret } from "../lib/account.js";
 import { messageOf, postJson } from "../lib/api.js";
-import { useCardData } from "../lib/cards.js";
 import { useSavedDecks } from "../lib/deck.js";
-import {
-  botListQuery,
-  defaultBotName,
-  deckRequest,
-  isListed,
-  presetName,
-  type DeckChoice,
-  type DeckPreset,
-} from "../lib/join.js";
-import { BotDeckOptions, UntrainedDeckNote } from "./bot-deck.js";
+import { botListQuery, deckRequest, isListed, type DeckChoice } from "../lib/join.js";
+import { DeckOptions, UnplayableNote } from "./deck-options.js";
 
 /**
  * AI どうしの対戦を立てて、観戦の画面へ移る（仕様 7.4 節）。自分は座らないので、自分の対戦とは別に立てられる。
  *
  * 立てた対戦が終わっていなければ、サーバはその観戦トークンを返して断る。そのときもそこへ移る。
  *
- * デッキは AI と対戦する欄と同じく、学習で握った表のデッキのほかに、保存したデッキとサンプルデッキも選べる。
+ * デッキは AI と対戦する欄と同じく、保存したデッキとサンプルデッキから選ぶ。
  */
 export function BotWatchForm() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { table } = useCardData();
   const bots = useQuery(botListQuery);
   const botNames = bots.data?.bots ?? [];
-  const decks = bots.data?.decks ?? [];
   const savedDecks = useSavedDecks().decks.data ?? [];
   const [picked, setPicked] = useState<[Pick, Pick]>([{}, {}]);
   const [status, setStatus] = useState("");
   const [requesting, setRequesting] = useState(false);
 
-  // 選ぶまでは、AI は `latest`（無ければ一覧の先頭）、デッキは表の先頭と 2 番目にする。同じデッキどうしでは見比べにくい。
-  // 選んだデッキが一覧から消えたら（消した保存したデッキ）、選ぶ前に戻す。
+  // 選んだデッキが一覧から消えたら（消した保存したデッキ）、選ぶ前のサンプルデッキに戻す。
   const chosen = ([0, 1] as const).map((seat) => {
     const deck = picked[seat].deck;
     return {
-      bot: picked[seat].bot ?? defaultBotName(botNames),
-      deck:
-        deck !== undefined && isListed(deck, savedDecks, decks) ? deck : defaultDeck(decks, seat),
+      bot: picked[seat].bot ?? botNames[0] ?? "",
+      deck: deck !== undefined && isListed(deck, savedDecks) ? deck : ("sample" as const),
+      saved: savedDecks.find(({ deckId }) => `saved:${deckId}` === deck) ?? null,
     };
   });
   const pick = (seat: 0 | 1, change: Pick) =>
@@ -58,11 +46,11 @@ export function BotWatchForm() {
     await queryClient.fetchQuery(accountQuery());
     const secret = storedSecret();
     if (secret === null) throw new Error("プレイヤーを用意できなかった");
-    const sent = await Promise.all(chosen.map((seat) => deckRequest(seat.deck, savedDecks)));
+    const decks = await Promise.all(chosen.map((seat) => deckRequest(seat.deck, savedDecks)));
     const outcome = await postJson<WatchOutcome>("/api/watch-bots", {
       secret,
       bots: chosen.map((seat) => seat.bot),
-      decks: sent.map((deck) => ("deck" in deck ? deck.deck : deck.deckPreset)),
+      decks,
     });
     const watch = outcome.spectatorToken;
     if (watch !== undefined) {
@@ -75,7 +63,6 @@ export function BotWatchForm() {
     if (!outcome.ok) setStatus(`始められませんでした:\n${outcome.errors.join("\n")}`);
   };
 
-  // サンプルデッキはいつも選べるので、表のデッキが無くても立てられる。
   const ready = botNames.length > 0;
   return (
     <section id="bot-watch">
@@ -105,7 +92,7 @@ export function BotWatchForm() {
                   value={chosen[seat]!.bot}
                   onChange={(event) => pick(seat, { bot: event.target.value })}
                 >
-                  {botNames.map(({ name }) => (
+                  {botNames.map((name) => (
                     <option key={name} value={name}>
                       {name}
                     </option>
@@ -119,22 +106,12 @@ export function BotWatchForm() {
                   value={chosen[seat]!.deck}
                   onChange={(event) => pick(seat, { deck: event.target.value as DeckChoice })}
                 >
-                  <BotDeckOptions
-                    presets={decks}
-                    saved={savedDecks}
-                    presetName={(deck) => presetName(deck, table)}
-                  />
+                  <DeckOptions saved={savedDecks} />
                 </select>
               </label>
-              {/* 表が届くまでは、選んでいなくてもサンプルデッキを指している。 */}
-              {bots.isSuccess && !chosen[seat]!.deck.startsWith("preset:") && (
+              {chosen[seat]!.saved !== null && chosen[seat]!.saved.errors.length > 0 && (
                 <p id={`watch-deck-note-${seat}`} className="note">
-                  <UntrainedDeckNote
-                    deck={
-                      savedDecks.find(({ deckId }) => `saved:${deckId}` === chosen[seat]!.deck) ??
-                      null
-                    }
-                  />
+                  <UnplayableNote deck={chosen[seat]!.saved} />
                 </p>
               )}
             </fieldset>
@@ -163,9 +140,4 @@ export function BotWatchForm() {
 interface Pick {
   bot?: string;
   deck?: DeckChoice;
-}
-
-function defaultDeck(presets: readonly DeckPreset[], seat: 0 | 1): DeckChoice {
-  const preset = presets[seat] ?? presets[0];
-  return preset === undefined ? "sample" : `preset:${preset.label}`;
 }

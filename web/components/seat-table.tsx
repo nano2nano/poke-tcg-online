@@ -9,25 +9,22 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Choice, Move, Player } from "../../src/engine.js";
+import type { FieldNo, Move, Player } from "../../src/engine.js";
 import { useCardData } from "../lib/cards.js";
-import { kindRank, nameOf, seatTurnText } from "../lib/describe.js";
+import { kindRank, nameOf, opponentOf, PLACES, seatTurnText } from "../lib/describe.js";
 import {
   choicePrompt,
   countChoice,
   describeMove,
   foldMoves,
-  handCardName,
   locateCard,
   moveTargets,
-  placementPrompt,
-  setupPrompt,
   type CountChoice,
   type MoveContext,
 } from "../lib/describe-move.js";
 import { NO_DROPS, planDrops } from "../lib/card-drops.js";
 import { isHandSubject, menuSubjectAt, planMenus, subjectPokemon } from "../lib/card-menu.js";
-import { setupOffer, type SeatState } from "../lib/match-state.js";
+import type { SeatState } from "../lib/match-state.js";
 import {
   groupMoves,
   pickKey,
@@ -72,15 +69,9 @@ export function SeatTable({
   const seating = useSeat(seated, feed.show, feed.remainingMs);
   const { state, connection, events, shuffle, left, send } = seating;
   const { table } = useCardData();
-  const { view, legalMoves, setup, deckPlacement, answerDestinations, attacks } = state;
-  const context = useMemo<MoveContext>(
-    () => ({ view, cards: table, attacks }),
-    [view, table, attacks],
-  );
-  const listed = useMemo(
-    () => listMoves({ legalMoves, setup, deckPlacement, answerDestinations }, context),
-    [legalMoves, setup, deckPlacement, answerDestinations, context],
-  );
+  const { view, legalMoves } = state;
+  const context = useMemo<MoveContext>(() => ({ view, cards: table }), [view, table]);
+  const listed = useMemo(() => listMoves(legalMoves, context), [legalMoves, context]);
   // 載っているボタンと選んだボタンを分けて持つ。同じポケモンを狙うボタンが 2 つあっても消し合わない。
   const [aim, setAim] = useState<Aim>({ hovered: null, focused: null });
   // カードを落とした先で指せる手が 2 つ以上あれば、ボタンをそれだけに絞って選ばせる。一覧が変わったら解く。
@@ -92,11 +83,9 @@ export function SeatTable({
   // にげる先やつける先を、盤面のポケモンを押して選んでいるところ。一覧が変わったらやめる。
   const [picking, setPicking] = useState<TargetPick | null>(null);
   // 個数を選ぶ選択で選んだ数。エンジンは 1 個ずつ確かめるので、その数になるまで続けて答える。
-  // 別の効果が同じ形の選択を積んでも、そちらには答えない。
   const [goal, setGoal] = useState<ListedMove["count"]>();
   const toGoal = listed.buttons.find(
-    ({ count }) =>
-      goal !== undefined && count?.value === goal.value && count.effect === goal.effect,
+    ({ count }) => goal !== undefined && count?.value === goal.value,
   );
   const closeMenu = useCallback(() => setMenu(null), []);
   // 先を選び始めたら、落とした先で絞った一覧は戻す。記録には、右の欄に出した手をすべて見せたと残す。
@@ -125,7 +114,7 @@ export function SeatTable({
   const abilities = useMemo(
     () =>
       new Set(
-        listed.buttons.flatMap(({ move }) => (move.type === "UseAbility" ? [move.source] : [])),
+        listed.buttons.flatMap(({ move }) => (move.type === "useAbility" ? [move.fieldNo] : [])),
       ),
     [listed],
   );
@@ -165,7 +154,7 @@ export function SeatTable({
   useLayoutEffect(() => {
     latestPlay.current = onPlay;
   });
-  // 答えの途中で個数の選択が無くなったら、選んだ数を忘れる。残すと、同じ効果があとで積んだ選択に答えてしまう。
+  // 答えの途中で個数の選択が無くなったら、選んだ数を忘れる。残すと、あとで積まれた別の個数の選択に答えてしまう。
   // 返事を待つあいだは、まだ前の局面を見ている。
   if (goal !== undefined && toGoal === undefined && !seating.awaiting) setGoal(undefined);
   useEffect(() => {
@@ -207,8 +196,8 @@ export function SeatTable({
     if (disabled || moves.size === 0) return null;
     return {
       targets: new Set(moves.keys()),
-      choose: (inPlayId: string) => {
-        const move = moves.get(inPlayId);
+      choose: (fieldNo: FieldNo) => {
+        const move = moves.get(fieldNo);
         // 返事を待つあいだは指せないので、選んでいるところも残す。
         if (move === undefined || seating.awaiting) return;
         setPicking(null);
@@ -230,9 +219,8 @@ export function SeatTable({
   // 落とした先の手を選ぶあいだは、絞った手だけを見せたと記録するので、番を終えるボタンも出さない。
   const endTurn = narrowed === null ? listed.endTurn : undefined;
   const sheetChoice =
-    state.ended === null &&
-    view?.phase !== "setup" &&
-    isSheetChoice(view?.choices.at(-1)?.prompt?.kind, listed.buttons);
+    state.ended === null && view?.setup === false && isSheetChoice(listed.buttons);
+  const ask = view?.pending.find(({ player }) => player === state.seat)?.ask;
 
   useEffect(() => {
     if (left !== null) onLeave(left.text, left.resumable);
@@ -244,7 +232,10 @@ export function SeatTable({
     ended !== null
       ? "対戦は終わりました"
       : view !== null
-        ? seatTurnText(state.toMove, state.seat)
+        ? seatTurnText(
+            legalMoves !== null ? state.seat : view.outcome === null ? opponentOf(state.seat) : null,
+            state.seat,
+          )
         : // コイントスに勝った座席が先攻か後攻かを選ぶまで、局面は届かない。
           state.toss === null
           ? "相手が席に着くのを待っています"
@@ -317,10 +308,9 @@ export function SeatTable({
           <ReadyAbilities value={abilities}>
             <Board
               name="seat"
-              near={view?.self ?? null}
-              far={view?.opponent ?? null}
-              stadium={view?.stadium ?? null}
-              shuffled={state.shuffled.map((player) => (player === state.seat ? "near" : "far"))}
+              view={view}
+              near={state.seat}
+              events={state.events}
               drops={drops}
             >
               <div className="board-side">
@@ -331,11 +321,13 @@ export function SeatTable({
                   相手
                 </h2>
                 <div id="opponent">
-                  {view !== null && <SideBoard side={view.opponent} mirrored aimed={aimed} />}
+                  {view !== null && (
+                    <SideBoard side={view.players[opponentOf(state.seat)]} mirrored aimed={aimed} />
+                  )}
                 </div>
               </div>
               <div id="stadium" className="board-center">
-                {view !== null && <Stadium stadium={view.stadium} />}
+                {view !== null && <Stadium stadium={view.stadium} half={view.stadiumHalf} />}
                 {picking !== null && (
                   <p id="pick-prompt" className="pick-prompt" ref={showPrompt} data-tap-through>
                     {picking.prompt}
@@ -366,7 +358,12 @@ export function SeatTable({
                 </h2>
                 <div id="self">
                   {view !== null && (
-                    <SideBoard side={view.self} mirrored={false} aimed={aimed} drops />
+                    <SideBoard
+                      side={view.players[state.seat]}
+                      mirrored={false}
+                      aimed={aimed}
+                      drops
+                    />
                   )}
                 </div>
               </div>
@@ -378,7 +375,8 @@ export function SeatTable({
         )}
         {sheetChoice && (
           <ChoiceSheet
-            key={view?.choices.at(-1)?.choiceId}
+            // 次の選択に移ったら、部品ごと作り直す。
+            key={`${view?.turn} ${JSON.stringify(ask)}`}
             state={state}
             context={context}
             buttons={listed.buttons}
@@ -570,12 +568,12 @@ interface ListedMove {
   /** 手から作る。局面が変わって別の手になったボタンは、別の要素として描き直し、フォーカスを残さない。 */
   key: string;
   label: string;
-  targets: string[];
+  targets: FieldNo[];
   /**
    * 個数を選ぶ選択で、このボタンが選ぶ数。`move` はその数へ向けて最初に答える手で、`more` は、
-   * そのあとも答えが要るか。`effect` は `CountChoice` のもの。
+   * そのあとも答えが要るか。
    */
-  count?: { value: number; more: boolean; effect: string };
+  count?: { value: number; more: boolean };
 }
 
 interface Listed {
@@ -589,50 +587,48 @@ interface Listed {
   offered: number[] | undefined;
 }
 
-/**
- * 並べる手。手札の同じカードを選ぶ手は 1 つに畳む。
- * 準備の状態（`setup`）があるあいだは、同じ選択を 1 手ずつ指すボタンを並べない。
- */
-function listMoves(
-  {
-    legalMoves: moves,
-    setup,
-    deckPlacement,
-    answerDestinations,
-  }: Pick<SeatState, "legalMoves" | "setup" | "deckPlacement" | "answerDestinations">,
-  context: MoveContext,
-): Listed {
-  if (moves === null || setup !== null) {
-    return { buttons: [], endTurn: undefined, offered: undefined };
-  }
+/** 並べる手。手札の同じカードを選ぶ手は 1 つに畳む。 */
+function listMoves(moves: Move[] | null, context: MoveContext): Listed {
+  if (moves === null) return { buttons: [], endTurn: undefined, offered: undefined };
   const counting = countChoice(context.view);
   if (counting !== null) {
-    return { buttons: countButtons(moves, counting), endTurn: undefined, offered: undefined };
+    return {
+      buttons: countButtons(moves, counting, context),
+      endTurn: undefined,
+      offered: undefined,
+    };
   }
   const folded = foldMoves(moves, context);
   const buttons = folded.map(({ move, index, key }) => ({
     move,
     index,
     key,
-    label: describeMove(move, context, deckPlacement, answerDestinations?.[index] ?? null),
+    label: describeMove(move, context),
     targets: moveTargets(move),
   }));
   return {
-    buttons: buttons.filter(({ move }) => move.type !== "EndTurn"),
-    endTurn: buttons.find(({ move }) => move.type === "EndTurn"),
+    buttons: buttons.filter(({ move }) => move.type !== "endTurn"),
+    endTurn: buttons.find(({ move }) => move.type === "endTurn"),
     offered: folded.length === moves.length ? undefined : folded.map(({ index }) => index),
   };
 }
 
 /**
  * 個数を選ぶ選択の答え。「もう 1 個選びますか」の「はい」「いいえ」を並べると、いくつ選んだのかが
- * 読めないので、選べる数を並べる。
+ * 読めないので、選べる数を並べる。ダメカンをのせ替える元のポケモンは、選ぶあいだ囲んでおく。
  */
-function countButtons(moves: readonly Move[], { effect, chosen, max, from, to }: CountChoice) {
-  const answerIndex = (kind: "accept" | "decline") =>
-    moves.findIndex((move) => move.type === "AnswerChoice" && move.answer.kind === kind);
-  const more = answerIndex("accept");
-  const stop = answerIndex("decline");
+function countButtons(
+  moves: readonly Move[],
+  { chosen, max }: CountChoice,
+  { view }: MoveContext,
+) {
+  const answerIndex = (yes: boolean) =>
+    moves.findIndex((move) => move.type === "confirm" && move.yes === yes);
+  const more = answerIndex(true);
+  const stop = answerIndex(false);
+  const targets = (view?.players ?? [])
+    .flatMap((side) => side.field)
+    .flatMap(({ countersFrom, fieldNo }) => (countersFrom && fieldNo !== null ? [fieldNo] : []));
   const buttons: ListedMove[] = [];
   for (let count = chosen; count <= max; count += 1) {
     const index = count === chosen ? stop : more;
@@ -643,13 +639,28 @@ function countButtons(moves: readonly Move[], { effect, chosen, max, from, to }:
       index,
       key: `count ${count}`,
       label: `${count} 個`,
-      targets: [from, to].filter((id) => id !== null),
+      targets,
       // 上限まで選ぶと、エンジンはそこで選び終える。上限より少なく選ぶなら、選び終えるとも答える。
-      count: { value: count, more: count > chosen && chosen + 1 < max, effect },
+      count: { value: count, more: count > chosen && chosen + 1 < max },
     });
   }
   return buttons;
 }
+
+/** 番の中で指す手。ほかは、選択への答えと対戦準備の手である。 */
+const TURN_MOVES: ReadonlySet<Move["type"]> = new Set([
+  "playBasic",
+  "evolve",
+  "attachEnergy",
+  "retreat",
+  "attack",
+  "playTrainer",
+  "useAbility",
+  "useHandAbility",
+  "useStadium",
+  "discardFromPlay",
+  "endTurn",
+]);
 
 /** `offered` は、見せた手の `legalMoves` での位置。すべて見せたなら undefined。 */
 function playMove({ state, send }: Seating, offered: number[] | undefined, move: Move) {
@@ -687,15 +698,15 @@ function Moves({
   onAim: (kind: "hovered" | "focused", key: string | null) => void;
   onPick: (pick: TargetPick) => void;
 }) {
-  const { state, awaiting, send, choose } = seating;
-  const { view, legalMoves: moves, setup, deckPlacement: placement } = state;
-  const table = context.cards;
+  const { state, awaiting, send } = seating;
+  const { view, legalMoves: moves } = state;
   const playing = state.ended === null;
+  // 対戦準備は 2 人が同時に進めるので、何も書かないと、出し終えたあとに止まったように見える。
   const prompt = !playing
     ? ""
-    : moves !== null && placement !== null
-      ? placementPrompt(placement, table)
-      : setupPrompt(context, moves !== null, setup) || choicePrompt(context);
+    : view?.setup === true && moves === null
+      ? "相手が対戦の準備で選んでいます。"
+      : choicePrompt(context);
 
   const buttons =
     narrowed === null ? listed.buttons : listed.buttons.filter(({ key }) => narrowed.includes(key));
@@ -706,7 +717,7 @@ function Moves({
   const foldable =
     narrowed === null &&
     buttons.length > 0 &&
-    buttons.every(({ move }) => move.type !== "AnswerChoice");
+    buttons.every(({ move }) => TURN_MOVES.has(move.type));
 
   // 選択への答えと落とした先で絞った手は、いま選ぶものだけなので分けない。
   const groups: readonly {
@@ -735,7 +746,7 @@ function Moves({
           ))
         : moves === null
           ? // 準備の待ちは `move-prompt` が伝える。「相手の番」と出すと、番が相手へ移ったと読まれる。
-            playing && view !== null && view.phase !== "setup" && <WaitingNote state={state} />
+            playing && view !== null && !view.setup && <WaitingNote state={state} />
           : groups.map(({ kind, title, entries }) => (
               <Fragment key={kind ?? ""}>
                 {title !== undefined && <p className="move-group">{title}</p>}
@@ -771,14 +782,6 @@ function Moves({
           {prompt}
         </p>
       )}
-      <SetupForm
-        state={state}
-        send={send}
-        choose={choose}
-        context={context}
-        disabled={disabled}
-        awaiting={awaiting}
-      />
       {narrowed !== null && (
         <p id="drop-prompt" className="move-prompt">
           落とした先でできる手がいくつかあります。どれにするか選んでください。{" "}
@@ -817,91 +820,10 @@ function WaitingNote({ state: { view } }: { state: SeatState }) {
   );
 }
 
-/**
- * 対戦準備のバトル場とベンチを選ぶ。選んだものは「準備を終える」で 1 度に送る。
- *
- * エンジンは準備を 1 人ずつの選択に並べて進めるが、サーバは番の来ていない座席の答えも
- * 預かる（仕様 2.4 節）。1 つずつ送る形にすると、相手の番を待つたびに止まる。
- */
-function SetupForm({
-  state,
-  send,
-  choose,
-  context,
-  disabled,
-  awaiting,
-}: {
-  state: SeatState;
-  send: Seating["send"];
-  choose: Seating["choose"];
-  context: MoveContext;
-  disabled: boolean;
-  awaiting: boolean;
-}) {
-  const offer = setupOffer(state);
-  if (offer === null) return null;
-  const draft = state.setupDraft;
-  const full = draft.bench.length >= offer.benchSlots;
-  // 送ったあとは選び直させない。画面の選択が、サーバが預かった答えと食い違う。
-  const toggle = (instanceId: string, pressed: boolean, onClick: () => void, off = false) => (
-    <button
-      key={instanceId}
-      type="button"
-      data-instance-id={instanceId}
-      aria-pressed={pressed}
-      disabled={off}
-      onClick={onClick}
-    >
-      {handCardName(instanceId, context)}
-    </button>
-  );
-  return (
-    <div id="setup" className="setup">
-      <h3>バトル場</h3>
-      <div id="setup-active" className="moves">
-        {offer.active.map((id) =>
-          toggle(
-            id,
-            draft.active === id,
-            () => choose({ t: "choose-active", instanceId: id }),
-            awaiting,
-          ),
-        )}
-      </div>
-      <h3>ベンチ</h3>
-      <div id="setup-bench" className="moves">
-        {offer.bench
-          .filter((id) => id !== draft.active)
-          .map((id) => {
-            const chosen = draft.bench.includes(id);
-            return toggle(
-              id,
-              chosen,
-              () => choose({ t: "toggle-bench", instanceId: id }),
-              awaiting || (!chosen && full),
-            );
-          })}
-      </div>
-      <button
-        id="setup-submit"
-        // 切れているあいだは送れない。押せるように見せない。
-        disabled={disabled || awaiting || draft.active === null}
-        onClick={() => {
-          if (draft.active !== null) send({ t: "setup", active: draft.active, bench: draft.bench });
-        }}
-      >
-        準備を終える
-      </button>
-    </div>
-  );
-}
-
 /** 答えが選ぶカードの defId。カードを選ぶ答えでないか、カードの場所を盤面で引けなければ null。 */
 function answerCard(move: Move, context: MoveContext): string | null {
-  if (move.type !== "AnswerChoice") return null;
-  const { answer } = move;
-  if (answer.kind === "cardDef") return answer.defId;
-  return answer.kind === "card" ? (locateCard(answer.card, context)?.defId ?? null) : null;
+  if (move.type === "chooseDef") return move.def;
+  return move.type === "chooseCard" ? (locateCard(move.card, context)?.defId ?? null) : null;
 }
 
 /**
@@ -909,25 +831,18 @@ function answerCard(move: Move, context: MoveContext): string | null {
  * 盤面のポケモンを押して選ぶので出さない。エンジンは選べるものが 1 つも無くても、やめるだけの選択を
  * 積む。そのときも選ぶ画面を出し、選べるものが無いことを見せる。
  */
-function isSheetChoice(
-  prompt: Choice["prompt"]["kind"] | undefined,
-  buttons: readonly ListedMove[],
-): boolean {
+function isSheetChoice(buttons: readonly ListedMove[]): boolean {
   return (
-    prompt !== undefined &&
-    prompt !== "selectInPlay" &&
     buttons.length > 0 &&
-    buttons.every(({ move }) => move.type === "AnswerChoice" && move.answer.kind !== "inPlay")
+    buttons.every(({ move }) => !TURN_MOVES.has(move.type) && move.type !== "choosePokemon")
   );
 }
 
 /** 効果で選べるポケモンと、盤面でそのポケモンを押したときに指す手。 */
-function pokemonMoves(buttons: readonly ListedMove[]): Map<string, Move> {
-  const moves = new Map<string, Move>();
+function pokemonMoves(buttons: readonly ListedMove[]): Map<FieldNo, Move> {
+  const moves = new Map<FieldNo, Move>();
   for (const { move } of buttons) {
-    if (move.type === "AnswerChoice" && move.answer.kind === "inPlay") {
-      moves.set(move.answer.target, move);
-    }
+    if (move.type === "choosePokemon") moves.set(move.fieldNo, move);
   }
   return moves;
 }
@@ -938,7 +853,8 @@ function pokemonMoves(buttons: readonly ListedMove[]): Map<string, Move> {
  *
  * 自分の山札や相手の手札を見て選ぶ効果では、見ているカードをすべて並べ、選べないカードは暗くする。
  * エンジンの候補は条件に合うカードだけなので、候補だけでは山札に何が残っていて何がサイドに落ちたかも、
- * 相手の手札に何があるかも読めない。
+ * 相手の手札に何があるかも読めない。エンジンは選んだカードの行き先を運ばないので、効果のカードを添えて、
+ * 説明文を読めるようにする。
  * 盤面のカードは押すと拡大するが、ここの候補は押すと選ぶ。印刷の文字は、マウスを載せるか長押しで読む。
  */
 function ChoiceSheet({
@@ -959,10 +875,10 @@ function ChoiceSheet({
   // 選ぶカードを隠して盤面を見られるようにする。次の選択に移ったら、部品ごと作り直して開く。
   const [folded, setFolded] = useState(false);
   const table = context.cards;
-  const { revealedCards, deckPlacement: placement } = state;
-  const choice = state.view?.choices.at(-1);
-  const source = choice?.context?.source ?? null;
-  const prompt = placement !== null ? placementPrompt(placement, table) : choicePrompt(context);
+  const { view, seat } = state;
+  const looking = view?.looking ?? null;
+  const source = view?.players[seat].using.at(-1) ?? null;
+  const prompt = choicePrompt(context);
   const picks: { defId: string; button: ListedMove }[] = [];
   const others: ListedMove[] = [];
   for (const button of buttons) {
@@ -970,43 +886,50 @@ function ChoiceSheet({
     if (defId === null) others.push(button);
     else picks.push({ defId, button });
   }
-  // 見ているカードを並べるときは、同じカードを 1 枚にまとめて枚数を添え、種類と名前で並べ直す。
-  // サーバの並びは見せた順で、探すときの手がかりにならない。
+  // 見ているカードは、同じカードを 1 枚にまとめて枚数を添え、種類と名前で並べ直す。順番に意味のある
+  // 見え方（山札の上から何枚か）は、その順のまま並べる。
   const counts = new Map<string, number>();
-  for (const defId of revealedCards ?? []) counts.set(defId, (counts.get(defId) ?? 0) + 1);
-  const tiles: { defId: string; button: ListedMove | undefined }[] =
-    revealedCards === null
-      ? picks
-      : [
-          ...[...counts.keys()]
-            .sort(
-              (a, b) =>
-                kindRank(table[a]) - kindRank(table[b]) ||
-                nameOf(table, a).localeCompare(nameOf(table, b), "ja"),
-            )
-            .map((defId) => ({
-              defId,
-              button: picks.find((pick) => pick.defId === defId)?.button,
-            })),
-          ...picks.filter(({ defId }) => !counts.has(defId)),
-        ];
-  const rivalHand =
-    choice?.prompt?.kind === "selectFromHiddenZone" && choice.prompt.zone.kind === "hand";
-  const zoneName = rivalHand ? "相手の手札" : "山札";
-  // サーバが送るのは見たカードだけなので、並べた枚数がそのゾーンの枚数より少ないことがある。
-  const zoneCount = rivalHand ? state.view?.opponent.handCount : state.view?.self.deckCount;
+  if (looking !== null && !looking.ordered) {
+    for (const defId of looking.defs) counts.set(defId, (counts.get(defId) ?? 0) + 1);
+  }
+  const seen =
+    looking === null
+      ? []
+      : looking.ordered
+        ? looking.defs
+        : [...counts.keys()].sort(
+            (a, b) =>
+              kindRank(table[a]) - kindRank(table[b]) ||
+              nameOf(table, a).localeCompare(nameOf(table, b), "ja"),
+          );
+  const tiles: { defId: string; button: ListedMove | undefined }[] = [
+    ...seen.map((defId) => ({
+      defId,
+      button: picks.find((pick) => pick.defId === defId)?.button,
+    })),
+    ...picks.filter(({ defId }) => !seen.includes(defId)),
+  ];
+  const owner = looking === null ? null : view!.players[looking.owner];
+  const zoneName =
+    looking === null ? "" : `${looking.owner === seat ? "" : "相手の"}${PLACES[looking.zone]}`;
+  // 見るのが一部だけの効果では、並べた枚数がその場所の枚数より少ない。
+  const zoneCount =
+    looking?.zone === "hand" ? owner?.handCount : looking?.zone === "deck" ? owner?.deck : undefined;
   const heading =
-    revealedCards === null
+    looking === null
       ? null
-      : zoneCount === undefined || zoneCount === revealedCards.length
-        ? `${zoneName} ${revealedCards.length} 枚`
-        : `${zoneName} ${zoneCount} 枚のうち、見た ${revealedCards.length} 枚`;
+      : zoneCount === undefined || zoneCount === looking.defs.length
+        ? `${zoneName} ${looking.defs.length} 枚`
+        : `${zoneName} ${zoneCount} 枚のうち、見た ${looking.defs.length} 枚`;
 
   return (
     <section id="choice-sheet" className="choice-sheet" aria-label="効果の選択">
       <div className="choice-head">
         {source !== null && (
-          <CardFace defId={source.defId} zoom={{ title: source.label, defIds: [source.defId] }} />
+          <CardFace
+            defId={source.def}
+            zoom={{ title: nameOf(table, source.def), defIds: [source.def] }}
+          />
         )}
         {prompt !== "" && (
           <p id="move-prompt" className="move-prompt">
@@ -1021,20 +944,21 @@ function ChoiceSheet({
       <div id="moves" className="choice-body">
         {!folded && heading !== null && <h3>{heading}</h3>}
         {!folded &&
-          buttons.every(
-            ({ move }) => move.type === "AnswerChoice" && move.answer.kind === "decline",
-          ) && <p className="choice-empty">選べるものはありません。</p>}
+          buttons.every(({ move }) => move.type === "chooseDone") && (
+            <p className="choice-empty">選べるものはありません。</p>
+          )}
         {!folded && tiles.length > 0 && (
           <div
-            id={revealedCards === null ? undefined : "revealed-cards"}
+            id={looking === null ? undefined : "revealed-cards"}
             className="choice-cards"
-            data-count={revealedCards?.length}
+            data-count={looking?.defs.length}
           >
-            {tiles.map(({ defId, button }) => {
+            {tiles.map(({ defId, button }, index) => {
               const count = counts.get(defId);
               const shown = count === undefined ? null : <span>×{count}</span>;
               return button === undefined ? (
-                <div key={defId} className="choice-card" data-count={count}>
+                // oxlint-disable-next-line react/no-array-index-key -- 順のまま並べると同じカードが何枚も並び、位置のほかに見分けがない。
+                <div key={index} className="choice-card" data-count={count}>
                   <CardFace
                     defId={defId}
                     pickable={false}
@@ -1044,7 +968,8 @@ function ChoiceSheet({
                 </div>
               ) : (
                 <button
-                  key={button.key}
+                  // oxlint-disable-next-line react/no-array-index-key -- 同上。
+                  key={index}
                   className="choice-card"
                   // カードの面の説明まで読むと長いので、手のラベルだけを読ませる。
                   aria-label={button.label}
@@ -1086,7 +1011,7 @@ function ChoiceSheet({
  * それ以外の局面では開け閉めしない。プレイヤーが開いた欄を、次の局面で閉じてしまう。
  */
 function Mulligans({ state: { mulligans, view } }: { state: SeatState }) {
-  const inSetup = view?.phase === "setup";
+  const inSetup = view?.setup === true;
   const [open, setOpen] = useState(false);
   const [seen, setSeen] = useState({ count: 0, inSetup: false });
   if (seen.count !== mulligans.length || seen.inSetup !== inSetup) {
