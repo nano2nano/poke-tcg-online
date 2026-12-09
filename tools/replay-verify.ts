@@ -20,13 +20,11 @@
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { registerPoolCards } from "../src/engine.js";
+import { catalog, initEngine } from "../src/engine.js";
 import { isMatchId } from "../src/history.js";
-import { initialCardIds, inspectState } from "../src/engine-invariants.js";
-import { REPLAY_SCHEMA_VERSION } from "../src/fingerprint.js";
 import type { MatchRecord } from "../src/log.js";
 import { replay } from "../src/replay.js";
-import { engineIdentity } from "./engine-identity.js";
+import { ENGINE_WASM_PATH, engineCommit } from "./engine-identity.js";
 
 const targets = process.argv.slice(2);
 if (targets.length === 0) {
@@ -34,9 +32,8 @@ if (targets.length === 0) {
   process.exit(2);
 }
 
-registerPoolCards();
-const { commit, cardDataSha256 } = engineIdentity();
-const fingerprint = { commit, cardDataSha256, replaySchemaVersion: REPLAY_SCHEMA_VERSION };
+initEngine(readFileSync(ENGINE_WASM_PATH));
+const fingerprint = { commit: engineCommit(), cardTable: catalog().fingerprint };
 
 let records = 0;
 let failed = 0;
@@ -80,14 +77,8 @@ for (const path of expand(targets)) {
     }
     records += 1;
 
-    let initialCards: string[] = [];
-    const result = replay(record, {
-      fingerprint,
-      inspect: (state, index) => {
-        if (index === 0) initialCards = initialCardIds(state);
-        inspectState(state, initialCards);
-      },
-    });
+    const result = replay(record, fingerprint);
+    result.game?.free();
 
     if (result.engineCommitDiffers) commitDiffers += 1;
     if (result.failures.length === 0) continue;

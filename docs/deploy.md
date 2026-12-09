@@ -23,6 +23,13 @@
    npx wrangler login
    ```
 
+   エンジンを WASM にビルドする道具も入れる（README「動かす」）。
+
+   ```sh
+   rustup target add wasm32-unknown-unknown
+   cargo install wasm-bindgen-cli --version 0.2.130 --locked
+   ```
+
 4. 出す。
 
    ```sh
@@ -35,8 +42,8 @@
 
    終わると `https://poke-tcg-online.<サブドメイン>.workers.dev` が出る。そこを開けば遊べる。
 
-`npm run deploy` は、`engine/` に commit していない変更があると出さない。対局ログにはエンジンの commit を残すので、
-その commit が中身を名乗れない状態では出さない（仕様 6.3 節）。
+`npm run deploy` は、`engine-rust/` に commit していない変更があると出さない。対局ログにはエンジンの commit を残すので、
+その commit が中身を名乗れない状態では出さない（仕様 6.3 節）。同じ理由で、出す前にエンジンを WASM にビルドし直す。
 
 ## 更新する
 
@@ -79,7 +86,7 @@ main へ入れると、GitHub Actions が検査のあとに出す（`.github/wor
    | `CLOUDFLARE_API_TOKEN`  | 1 で作ったトークン      |
    | `CLOUDFLARE_ACCOUNT_ID` | 2 で控えたアカウント ID |
 
-エンジンを取る鍵は、検査と同じ `ENGINE_DEPLOY_KEY` を使う。
+エンジンを取る鍵は、検査と同じ `ENGINE_RUST_DEPLOY_KEY` を使う。
 
 ### 見られる人を Cloudflare Access で絞るとき
 

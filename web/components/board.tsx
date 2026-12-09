@@ -24,7 +24,7 @@ import {
 } from "react";
 // `motion/react` はレイアウトのコードをあとから取りにいき、届くまでの移動は動きが付かないまま終わる。
 import { LayoutGroup, motion } from "motion/react-sync";
-import type { CardInstance, SpectatorView } from "../../src/engine.js";
+import type { CardId, CardView, FieldNo, Player, PlayerEvent, View } from "../../src/engine.js";
 import { imageUrl, releaseImage, takeImage } from "../lib/card-images.js";
 import { useCardData } from "../lib/cards.js";
 import { cardSubtitle, conditionName, describeCard, nameOf, type Side } from "../lib/describe.js";
@@ -38,11 +38,10 @@ import {
 import { MOVE_EASING, MOVE_MS, SETTLE_MS, staggerMs } from "../lib/motion.js";
 import {
   boardMoves,
-  handCount,
   NO_MOVES,
   type BoardMoves,
+  type BoardShot,
   type BoardSide,
-  type BoardSides,
   type Move,
   type Place,
 } from "../lib/board-moves.js";
@@ -58,9 +57,9 @@ import {
 } from "./card-drag.js";
 import { useMotionOn } from "./motion-setting.js";
 
-type Pokemon = NonNullable<Side["active"]>;
+type Pokemon = Side["field"][number];
 
-export type AimedSet = ReadonlySet<string>;
+export type AimedSet = ReadonlySet<FieldNo>;
 export const NOTHING_AIMED: AimedSet = new Set();
 
 /** 卓では、ねむりは左へ、マヒは右へ倒し、こんらんは逆さにして示す。それに合わせてカードを傾ける。 */
@@ -76,7 +75,7 @@ const POSTURE_ANGLES: Readonly<Record<string, number>> = {
  */
 export function CardFace({
   defId,
-  instanceId,
+  cardId,
   posture,
   pickable,
   thumb,
@@ -87,8 +86,8 @@ export function CardFace({
   onImageFailed,
 }: {
   defId: string;
-  /** 卓に出ているカードの ID。同じ ID のカードが別の場所に描かれたら、前の場所から動かして見せる。 */
-  instanceId?: string;
+  /** 卓に出ているカードの番号。同じ 1 枚が別の場所に描かれたら、前の場所から動かして見せる。 */
+  cardId?: CardId;
   posture?: string | undefined;
   /** 効果で選ぶカードとして並べたカードが、いま選べるか。 */
   pickable?: boolean;
@@ -118,7 +117,9 @@ export function CardFace({
   );
   const frame = use(BoardFrame);
   const moving = useMovingMark(face, frame);
-  useArrival(face, use(Moves).arrivals.get(instanceId ?? ""));
+  const moves = use(Moves);
+  useArrival(face, cardId === undefined ? undefined : moves.arrivals.get(cardId));
+  const tokens = use(Tokens);
   const zoomable = useZoomable(zoom);
   const failed = useEffectEvent(() => {
     noteFailedImage();
@@ -140,7 +141,7 @@ export function CardFace({
     className: classes.filter(Boolean).join(" "),
     ...zoomable,
     "data-def-id": defId,
-    "data-instance-id": instanceId,
+    "data-card-id": cardId,
     "data-kind": card?.kind ?? "",
     "data-type": card?.type,
     "data-half": card?.stadiumHalf,
@@ -158,11 +159,11 @@ export function CardFace({
     </>
   );
   // 一覧や拡大のカードは動かさない。デッキを組む画面では数百枚になる。
-  if (instanceId === undefined) return <div {...props}>{children}</div>;
+  if (cardId === undefined) return <div {...props}>{children}</div>;
   return (
     <motion.div
       {...props}
-      layoutId={instanceId}
+      layoutId={`card ${tokens.get(cardId) ?? cardId}`}
       layoutDependency={frame}
       // 倒すのは動かさずに描く。プレビューは描いた直後のカードの大きさで置き場所を決める。
       style={{ rotate: POSTURE_ANGLES[posture ?? ""] ?? 0 }}
@@ -206,6 +207,12 @@ function useMovingMark(element: RefObject<HTMLElement | null>, frame: object | u
 const Moves = createContext<BoardMoves>(NO_MOVES);
 
 /**
+ * 番号が振り直されたカードの、今の番号から、盤面に初めて描いたときの番号。カードの番号は手札から場へ出るだけでも
+ * 変わるので、同じ 1 枚を動かして見せるには、描く側で前の番号と結ぶ。
+ */
+const Tokens = createContext<ReadonlyMap<CardId, CardId>>(new Map());
+
+/**
  * 新しく見えたカードを、来た場所から動かす。来た場所は描き始めたときに決め、そのあと局面が進んでも、
  * 動いている途中で止めない。
  */
@@ -219,6 +226,7 @@ function useArrival(element: RefObject<HTMLElement | null>, arrival: Move | unde
 
 /** 向かいの側は、卓を挟んで見たとおりに返して描いている（`SideBoard` の `mirrored`）。 */
 function placeElement(board: Element, { side, zone }: Place): Element | null {
+  if (zone === "play") return board.querySelector('[data-zone="stadium"]');
   const mat = board.querySelector(side === "far" ? ".mat.mirrored" : ".mat:not(.mirrored)");
   if (mat === null) return null;
   return zone === "hand"
@@ -269,7 +277,7 @@ function ghostOf(card: HTMLElement): HTMLElement {
   const ghost = card.cloneNode(true) as HTMLElement;
   const rect = card.getBoundingClientRect();
   const [width, height] = [card.offsetWidth, card.offsetHeight];
-  ghost.removeAttribute("data-instance-id");
+  ghost.removeAttribute("data-card-id");
   // 動いているあいだに押されたりマウスが載ったりしても、下のカードへ通す。読み上げにも出さない。
   ghost.inert = true;
   ghost.style.cssText = "";
@@ -330,7 +338,7 @@ class Departures extends Component<{
     const area = board.current;
     if (previous.moves === moves || area === null) return null;
     return [...moves.departures].flatMap(([id, move]) => {
-      const card = area.querySelector<HTMLElement>(`.card[data-instance-id="${CSS.escape(id)}"]`);
+      const card = area.querySelector<HTMLElement>(`.card[data-card-id="${id}"]`);
       return card === null ? [] : [{ ghost: ghostOf(card), move }];
     });
   }
@@ -444,19 +452,19 @@ function ZoneBox({
   );
 }
 
-function PileZone({ name, label, pile }: { name: string; label: string; pile: CardInstance[] }) {
+function PileZone({ name, label, pile }: { name: string; label: string; pile: CardView[] }) {
   const top = pile[pile.length - 1];
   // 山は下から順に持っているので、上から並べ直す。
   const zoom =
     top === undefined
       ? undefined
-      : { title: label, defIds: pile.map((card) => card.defId).reverse() };
+      : { title: label, defIds: pile.map((card) => card.def).reverse() };
   return (
     <Zone name={name} label={label} count={pile.length} zoom={zoom}>
       {top === undefined ? (
         <EmptySlot />
       ) : (
-        <CardFace key={top.instanceId} defId={top.defId} instanceId={top.instanceId} />
+        <CardFace key={top.card} defId={top.def} cardId={top.card} />
       )}
     </Zone>
   );
@@ -464,37 +472,48 @@ function PileZone({ name, label, pile }: { name: string; label: string; pile: Ca
 
 /** 効果で選べるポケモンと、盤面でそのポケモンを押したときに選ぶ関数。座席の画面だけが渡す。 */
 export const PokemonChoices = createContext<{
-  targets: ReadonlySet<string>;
-  choose: (inPlayId: string) => void;
+  targets: ReadonlySet<FieldNo>;
+  choose: (fieldNo: FieldNo) => void;
 } | null>(null);
 
 /** いま特性を使える場のポケモン。座席の画面だけが渡す。 */
-export const ReadyAbilities = createContext<ReadonlySet<string>>(new Set());
+export const ReadyAbilities = createContext<ReadonlySet<FieldNo>>(new Set());
 
 /** 場のポケモン 1 匹。ついているカードは下からのぞかせ、ダメージと特殊状態は印で出す。 */
 function PokemonSlot({ pokemon, aimed }: { pokemon: Pokemon | null; aimed: AimedSet }) {
   if (pokemon === null) return <EmptySlot />;
-  if ("concealed" in pokemon) return <CardBack />;
-  return <ShownPokemon pokemon={pokemon} aimed={aimed} />;
+  const top = pokemon.stack?.at(-1);
+  if (pokemon.stack === null || top === undefined) return <CardBack />;
+  return <ShownPokemon pokemon={pokemon} stack={pokemon.stack} top={top} aimed={aimed} />;
 }
 
 interface ShownPokemonProps {
-  pokemon: Extract<Pokemon, { inPlayId: string }>;
+  pokemon: Pokemon;
+  stack: CardView[];
+  top: CardView;
   aimed: AimedSet;
 }
 
+/** 対戦準備で自分がウラで出したポケモンは、場の番号をまだ持たない。カードを落とす先にも、選ぶ先にもならない。 */
 function ShownPokemon(props: ShownPokemonProps) {
   const inDragArea = useInDragArea();
-  return inDragArea ? <DropPokemon {...props} /> : <PokemonBox {...props} />;
+  const { fieldNo } = props.pokemon;
+  return inDragArea && fieldNo !== null ? (
+    <DropPokemon {...props} fieldNo={fieldNo} />
+  ) : (
+    <PokemonBox {...props} />
+  );
 }
 
-function DropPokemon(props: ShownPokemonProps) {
-  const { attach, drop } = useDropSpot(pokemonSpot(props.pokemon.inPlayId));
+function DropPokemon(props: ShownPokemonProps & { fieldNo: FieldNo }) {
+  const { attach, drop } = useDropSpot(pokemonSpot(props.fieldNo));
   return <PokemonBox {...props} dropOn={attach} dropping={drop} />;
 }
 
 function PokemonBox({
   pokemon,
+  stack,
+  top,
   aimed,
   dropOn,
   dropping,
@@ -513,51 +532,46 @@ function PokemonBox({
   );
   const frame = use(BoardFrame);
   const moving = useMovingMark(self, frame);
-  const top = pokemon.stack[pokemon.stack.length - 1]!;
-  const posture = pokemon.conditions.find((condition) =>
-    Object.hasOwn(POSTURE_ANGLES, condition.kind),
-  )?.kind;
+  const { fieldNo } = pokemon;
+  const posture = pokemon.conditions.find((condition) => Object.hasOwn(POSTURE_ANGLES, condition));
   // 効果で選べるポケモンは、押すと拡大せずに選ぶ。印刷の文字はマウスを載せるか長押しで読める。
   const choices = use(PokemonChoices);
-  const choosable = choices?.targets.has(pokemon.inPlayId) === true;
-  const ready = use(ReadyAbilities).has(pokemon.inPlayId);
+  const choosable = fieldNo !== null && choices?.targets.has(fieldNo) === true;
+  const ready = fieldNo !== null && use(ReadyAbilities).has(fieldNo);
   const zoomable = useZoomable(
     {
-      title: nameOf(table, top.defId),
+      title: nameOf(table, top.def),
       defIds: [
-        ...pokemon.stack.map((card) => card.defId).reverse(),
-        ...pokemon.attached.map((card) => card.defId),
+        ...stack.map((card) => card.def).reverse(),
+        ...pokemon.attached.map((card) => card.def),
       ],
-      subject: pokemonSubject(pokemon.inPlayId),
+      ...(fieldNo === null ? {} : { subject: pokemonSubject(fieldNo) }),
     },
-    choosable ? () => choices?.choose(pokemon.inPlayId) : undefined,
+    choosable ? () => choices?.choose(fieldNo) : undefined,
   );
   // ダメージの印やついているカードも、ポケモンと一緒に動かす。
   return (
     <motion.div
       ref={attach}
-      layoutId={`pokemon ${pokemon.inPlayId}`}
+      {...(fieldNo === null ? {} : { layoutId: `pokemon ${fieldNo}` })}
       layoutDependency={frame}
       {...moving}
-      className={aimed.has(pokemon.inPlayId) ? "pokemon aimed zoomable" : "pokemon zoomable"}
+      className={
+        fieldNo !== null && aimed.has(fieldNo) ? "pokemon aimed zoomable" : "pokemon zoomable"
+      }
       {...zoomable}
       data-choosable={choosable ? "" : undefined}
-      data-in-play-id={pokemon.inPlayId}
+      data-field-no={fieldNo ?? undefined}
       data-damage={pokemon.damage}
       data-drop={dropping}
     >
       {/* 上のカードが替わったら別の要素として描き、手札に見えていたカードならそこから動かす。 */}
-      <CardFace
-        key={top.instanceId}
-        defId={top.defId}
-        instanceId={top.instanceId}
-        posture={posture}
-      />
+      <CardFace key={top.card} defId={top.def} cardId={top.card} posture={posture} />
       <div className="marks">
         {pokemon.damage > 0 && <span className="damage">{pokemon.damage}</span>}
         {ready && <span className="ability">特性</span>}
         {pokemon.conditions.map((condition) => (
-          <span key={condition.kind} className="condition">
+          <span key={condition} className="condition">
             {conditionName(condition)}
           </span>
         ))}
@@ -565,7 +579,7 @@ function PokemonBox({
       {pokemon.attached.length > 0 && (
         <div className="attached">
           {pokemon.attached.map((card) => (
-            <CardFace key={card.instanceId} defId={card.defId} instanceId={card.instanceId} />
+            <CardFace key={card.card} defId={card.def} cardId={card.card} />
           ))}
         </div>
       )}
@@ -582,39 +596,43 @@ const heldCard = (defId: string) => <CardFace defId={defId} />;
  */
 const BoardFrame = createContext<object | undefined>(undefined);
 
+const NO_EVENTS: readonly PlayerEvent[] = [];
+
 /**
  * 卓の両側とスタジアムを並べる枠。カードを動かして見せるのは同じ枠の中だけにする。対戦とそのリプレイを
  * 同時に開くと、同じカードが 2 つの盤面に出る。
  */
 export function Board({
   name,
+  view,
   near,
-  far,
-  stadium,
-  shuffled = NO_MOVES.shuffled,
+  events = NO_EVENTS,
   drops,
   children,
 }: {
   name: string;
-  near: Side | null;
-  far: Side | null;
-  stadium: SpectatorView["stadium"];
-  /** この局面へ来るあいだに山札を切った側。 */
-  shuffled?: readonly BoardSide[];
+  view: View | null;
+  /** 手前に座る座席。 */
+  near: Player;
+  /** 前に描いた局面からこの局面へ来るあいだに起きたこと。続きの局面でなければ渡さない。 */
+  events?: readonly PlayerEvent[];
   /** 手札のカードをつかんで落とし、手を指せる盤面なら渡す。 */
   drops?: CardDrops;
   children: ReactNode;
 }) {
-  const frame = useMemo(() => ({ near, far, stadium }), [near, far, stadium]);
+  const frame = useMemo(() => ({ view, near }), [view, near]);
   const animate = useMotionOn();
   // 前に描いた局面と比べて、動かすカードを決める。演出を切っているときに動いたカードは、あとで演出を戻しても動かさない。
-  const [shown, setShown] = useState<{ sides: BoardSides; moves: BoardMoves }>(() => ({
-    sides: { near, far, stadium },
-    moves: NO_MOVES,
-  }));
-  if (shown.sides.near !== near || shown.sides.far !== far || shown.sides.stadium !== stadium) {
-    const sides = { near, far, stadium };
-    setShown({ sides, moves: animate ? boardMoves(shown.sides, sides, shuffled) : NO_MOVES });
+  const [shown, setShown] = useState<{
+    shot: BoardShot;
+    moves: BoardMoves;
+    tokens: ReadonlyMap<CardId, CardId>;
+  }>(() => ({ shot: frame, moves: NO_MOVES, tokens: new Map() }));
+  if (shown.shot.view !== view || shown.shot.near !== near) {
+    const moves = animate ? boardMoves(shown.shot, frame, events) : NO_MOVES;
+    const tokens = new Map(shown.tokens);
+    for (const [now, was] of moves.renumbered) tokens.set(now, shown.tokens.get(was) ?? was);
+    setShown({ shot: frame, moves, tokens });
   } else if (!animate && shown.moves !== NO_MOVES) {
     // 局面の途中で演出を切ったら、決めてあった動きも捨てる。あとで演出を戻しても、前の動きをやり直さない。
     setShown({ ...shown, moves: NO_MOVES });
@@ -629,15 +647,17 @@ export function Board({
     <LayoutGroup id={name}>
       <BoardFrame value={frame}>
         <Moves value={shown.moves}>
-          <Departures moves={shown.moves} board={area}>
-            {drops === undefined ? (
-              body
-            ) : (
-              <CardDragArea drops={drops} overlay={heldCard}>
-                {body}
-              </CardDragArea>
-            )}
-          </Departures>
+          <Tokens value={shown.tokens}>
+            <Departures moves={shown.moves} board={area}>
+              {drops === undefined ? (
+                body
+              ) : (
+                <CardDragArea drops={drops} overlay={heldCard}>
+                  {body}
+                </CardDragArea>
+              )}
+            </Departures>
+          </Tokens>
         </Moves>
       </BoardFrame>
     </LayoutGroup>
@@ -664,7 +684,7 @@ function BoardBody({
 
 /**
  * 1 人ぶんの場。`mirrored` は向かいに座る側で、卓を挟んで見たとおりに上下と左右を返す。
- * 手札の中身が見えない側は、射影が `hand` の代わりに `handCount` を持っている。
+ * 手札の中身が見えない側は、`hand` が null で、枚数だけを持っている。
  *
  * 局面が変わらないあいだは描き直さない。数字や大きく見せるカードが出入りするたびに、卓のカードを全部描き直すことになる。
  */
@@ -681,47 +701,43 @@ export const SideBoard = memo(function SideBoard({
   /** 指せる手のボタンが狙っているポケモン。盤面のそのポケモンを囲む。 */
   aimed?: AimedSet;
 }) {
-  const faceUp = new Map(side.faceUpPrizes.map((prize) => [prize.index, prize.defId]));
-  // ベンチの枠の数はスタジアムで変わり、射影には載っていない。空いた枠は描かない。
-  const slots: readonly (Pokemon | null)[] = side.bench;
-  const bench = slots.filter((pokemon) => pokemon !== null);
-  const cardsInHand = handCount(side);
+  // ベンチの枠の数はスタジアムで変わるので、空いた枠は描かない。
+  const active = side.field.find(({ slot }) => slot === 0) ?? null;
+  const bench = side.field.filter(({ slot }) => slot > 0);
+  const prizes = side.prizes + side.prizesUp.length;
 
   const mat = (
     <div className={mirrored ? "mat mirrored" : "mat"}>
       <div className="prize-side">
-        {side.lostZone.length > 0 && (
-          <PileZone name="lost" label="ロストゾーン" pile={side.lostZone} />
-        )}
-        <Zone name="prizes" label="サイド" count={side.prizeCount}>
+        {side.lost.length > 0 && <PileZone name="lost" label="ロストゾーン" pile={side.lost} />}
+        <Zone name="prizes" label="サイド" count={prizes}>
           <div className="prize-grid">
-            {Array.from({ length: side.prizeCount }, (_, index) => {
-              const defId = faceUp.get(index);
-              return defId === undefined ? (
-                <CardBack key={index} />
-              ) : (
-                <CardFace key={index} defId={defId} zoom={{ title: "サイド", defIds: [defId] }} />
-              );
-            })}
+            {side.prizesUp.map(({ card, def }) => (
+              <CardFace
+                key={`up ${card}`}
+                defId={def}
+                cardId={card}
+                zoom={{ title: "サイド", defIds: [def] }}
+              />
+            ))}
+            {Array.from({ length: side.prizes }, (_, index) => (
+              <CardBack key={index} />
+            ))}
           </div>
         </Zone>
       </div>
       <div className="field">
         <Zone name="active" label="バトル場" drop={drops ? ACTIVE_SPOT : undefined}>
           {/* 入れ替わったポケモンは別の要素として描く。同じ要素のまま layoutId だけ変えても Motion は追わない。 */}
-          <PokemonSlot
-            key={side.active !== null && "inPlayId" in side.active ? side.active.inPlayId : "none"}
-            pokemon={side.active}
-            aimed={aimed}
-          />
+          <PokemonSlot key={active?.fieldNo ?? "none"} pokemon={active} aimed={aimed} />
         </Zone>
         <Zone name="bench" label="ベンチ" drop={drops ? BENCH_SPOT : undefined}>
           {bench.length === 0 ? (
             <EmptySlot />
           ) : (
-            bench.map((pokemon, index) => (
+            bench.map((pokemon) => (
               <PokemonSlot
-                key={"inPlayId" in pokemon ? pokemon.inPlayId : index}
+                key={pokemon.fieldNo ?? `slot ${pokemon.slot}`}
                 pokemon={pokemon}
                 aimed={aimed}
               />
@@ -730,7 +746,7 @@ export const SideBoard = memo(function SideBoard({
         </Zone>
       </div>
       <div className="piles">
-        <DeckPile count={side.deckCount} side={mirrored ? "far" : "near"} />
+        <DeckPile count={side.deck} side={mirrored ? "far" : "near"} />
         <PileZone name="discard" label="トラッシュ" pile={side.discard} />
       </div>
     </div>
@@ -741,12 +757,12 @@ export const SideBoard = memo(function SideBoard({
     <Zone
       name="hand"
       label="手札"
-      count={cardsInHand}
-      style={{ "--cards": String(cardsInHand) } as CSSProperties}
+      count={side.handCount}
+      style={{ "--cards": String(side.handCount) } as CSSProperties}
     >
-      {"hand" in side
-        ? side.hand.map((card) => <HandCard key={card.instanceId} card={card} />)
-        : Array.from({ length: cardsInHand }, (_, index) => (
+      {side.hand !== null
+        ? side.hand.map((card) => <HandCard key={card.card} card={card} />)
+        : Array.from({ length: side.handCount }, (_, index) => (
             <HiddenHandCard key={index} index={index} side={mirrored ? "far" : "near"} />
           ))}
     </Zone>
@@ -765,26 +781,26 @@ export const SideBoard = memo(function SideBoard({
   );
 });
 
-function HandCard({ card }: { card: CardInstance }) {
+function HandCard({ card }: { card: CardView }) {
   const inDragArea = useInDragArea();
   return inDragArea ? (
     <GripCard card={card} />
   ) : (
     <CardFace
-      defId={card.defId}
-      instanceId={card.instanceId}
-      zoom={{ title: "手札", defIds: [card.defId], subject: handSubject(card.defId) }}
+      defId={card.def}
+      cardId={card.card}
+      zoom={{ title: "手札", defIds: [card.def], subject: handSubject(card.def) }}
     />
   );
 }
 
-function GripCard({ card }: { card: CardInstance }) {
-  const { attach, grippable, picked } = useCardGrip(card.defId, card.instanceId);
+function GripCard({ card }: { card: CardView }) {
+  const { attach, grippable, picked } = useCardGrip(card.def, card.card);
   return (
     <CardFace
-      defId={card.defId}
-      instanceId={card.instanceId}
-      zoom={{ title: "手札", defIds: [card.defId], subject: handSubject(card.defId) }}
+      defId={card.def}
+      cardId={card.card}
+      zoom={{ title: "手札", defIds: [card.def], subject: handSubject(card.def) }}
       gripRef={attach}
       grippable={grippable}
       picked={picked}
@@ -837,26 +853,33 @@ function DeckPile({ count, side }: { count: number; side: BoardSide }) {
   );
 }
 
-/** トレーナーズやスタジアムは、盤面の真ん中へ落として使う。 */
-export const Stadium = memo(function Stadium({ stadium }: { stadium: SpectatorView["stadium"] }) {
+const halfRank = (card: { stadiumHalf?: string } | undefined) =>
+  card?.stadiumHalf === "first" ? 1 : 0;
+
+/** トレーナーズやスタジアムは、盤面の真ん中へ落として使う。2 枚を組み合わせたスタジアムは、2 枚とも並べる。 */
+export const Stadium = memo(function Stadium({
+  stadium,
+  half,
+}: {
+  stadium: CardView | null;
+  half: CardView | null;
+}) {
+  const { table } = useCardData();
+  // どちらの半分から出しても、見開きの絵と同じ左右に並べる。
+  const cards = [stadium, half]
+    .filter((card) => card !== null)
+    .sort((a, b) => halfRank(table[a.def]) - halfRank(table[b.def]));
   return (
     <Zone name="stadium" label="スタジアム" drop={PLAY_SPOT}>
-      {stadium === null ? (
+      {cards.length === 0 ? (
         <EmptySlot />
-      ) : "instanceId" in stadium ? (
-        <CardFace
-          key={stadium.instanceId}
-          defId={stadium.defId}
-          instanceId={stadium.instanceId}
-          zoom={{ title: "スタジアム", defIds: [stadium.defId], subject: STADIUM_SUBJECT }}
-        />
       ) : (
-        [stadium.left, stadium.right].map((card) => (
+        cards.map(({ card, def }) => (
           <CardFace
-            key={card.instanceId}
-            defId={card.defId}
-            instanceId={card.instanceId}
-            zoom={{ title: "スタジアム", defIds: [card.defId], subject: STADIUM_SUBJECT }}
+            key={card}
+            defId={def}
+            cardId={card}
+            zoom={{ title: "スタジアム", defIds: [def], subject: STADIUM_SUBJECT }}
           />
         ))
       )}

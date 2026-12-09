@@ -15,7 +15,29 @@ import {
   type Page,
   type WebSocketRoute,
 } from "@playwright/test";
-import { loadGeneratedCards } from "../src/engine.js";
+import "../tests/setup-engine.js";
+import {
+  catalog,
+  type Ask,
+  type CardEntry,
+  type CardView,
+  type Condition,
+  type Move,
+  type PlayerEvent,
+} from "../src/engine.js";
+import type {
+  DeltaMessage,
+  ServerMessage,
+  SpectatorSyncMessage,
+  SyncMessage,
+} from "../src/protocol.js";
+import {
+  card as cardOf,
+  pokemon,
+  side as sideOf,
+  transfer,
+  view as viewOf,
+} from "../web/lib/test-views.js";
 
 /**
  * 画面が投げっぱなしにした例外を集め、テストの終わりに 1 つも無いことを確かめる。
@@ -97,14 +119,21 @@ async function join(page: Page, room: string): Promise<void> {
  * **数えてから押す、の 2 段にしない。** 相手の手が届くたびに `#moves` は作り直されるので、
  * 数えた時点で並んでいた手が、押す時点では消えている。押してみて駄目なら相手の番である。
  */
+/**
+ * 覚えている座席を、画面を開く前に置く。開いてから置くと、置いた直後に画面が自分で卓へ移ることがあり、
+ * 接続を差し替える前の本物のサーバに「座席が見つからない」と断られて、置いた座席を捨てる。
+ * 置くのはタブごとに 1 度だけで、画面が捨てた座席を読み込み直しで置き直さない。
+ */
+async function storeSeat(page: Page, seat: { seat: 0 | 1; seatToken: string }): Promise<void> {
+  await page.addInitScript((stored) => {
+    if (sessionStorage.getItem("seat-stored") !== null) return;
+    sessionStorage.setItem("seat-stored", "1");
+    localStorage.setItem("poke-seat", stored);
+  }, JSON.stringify(seat));
+}
+
 async function playOne(page: Page): Promise<boolean> {
   try {
-    // 準備はまとめて出す。バトル場だけ選び、ベンチは空のまま出す。
-    if (await page.locator("#setup-submit").isVisible()) {
-      await page.locator("#setup-active button").first().click({ timeout: 1_000 });
-      await page.locator("#setup-submit").click({ timeout: 1_000 });
-      return true;
-    }
     // 番の中の手は畳んだ一覧に入るので、開いてから指す。開いた一覧は開いたままになる。
     // 一覧の手があればそちらを先に指し、無ければ番を終える。両方は同じ描画で出る。
     await page.locator("#moves button, #end-turn").first().waitFor({ timeout: 1_000 });
@@ -288,12 +317,10 @@ test("同じルームコードの 2 人が繋がり、手番側にだけ手が�
 
   /**
    * **手が並ぶのは片側だけである。** サーバは手番でない座席へ `legalMoves` を送らない。
-   * 両方に並ぶなら、射影ではなく生の局面が流れている。準備は両座席が同時に出すので、済ませてから見る。
+   * 両方に並ぶなら、射影ではなく生の局面が流れている。準備は両座席が同時に進めるので、済ませてから見る。
    */
-  await expect.poll(() => seenA()?.phase).toBe("setup");
-  while (seenA()?.phase === "setup") await advance(a, b, seenA);
-  await expect.poll(() => seenA()?.phase).not.toBe("setup");
-  await expect.poll(() => seenB()?.phase).not.toBe("setup");
+  await finishSetup(a, b, seenA);
+  await expect.poll(() => seenB()?.setup).toBe(false);
   for (const page of [a, b]) {
     await expect(page.locator("#moves button, #moves .waiting, #end-turn").first()).toBeVisible();
   }
@@ -308,53 +335,23 @@ test("同じルームコードの 2 人が繋がり、手番側にだけ手が�
 
 interface Seen {
   stateVersion: number;
-  phase: string;
-  viewer: number;
-  turnPlayer: number;
-  choice: { owner: number; kind: string } | undefined;
-  /** サーバが送った準備の状態（`choose` か `submitted`）。 */
-  setup: string | null;
-  hand: { instanceId: string; defId: string }[];
-  activeDefId: string | null;
-  benchCount: number;
+  setup: boolean;
+  /** この座席が答える選択の種類。答えるものが無ければ null。 */
+  asked: Ask["type"] | null;
+  /** ポケモンを置く選択が届いたときの `stateVersion`。置く選択でなければ null。相手にも同じ版が届いている。 */
+  placingSince: number | null;
 }
 
-interface SeenPokemon {
-  stack: { defId: string }[];
-}
-
-/**
- * 局面を運ぶメッセージから、画面の文言を読まずに準備のどこにいるかを知るための値を取り出す。
- * 選択の `kind` と持ち主は、持ち主でない座席の射影にも載る。
- */
-function seenIn(message: {
-  t: string;
-  stateVersion?: number;
-  setup?: { kind: string } | null;
-  view?: {
-    phase: string;
-    viewer: number;
-    turnPlayer: number;
-    choices: { owner: number; kind: string }[];
-    self: {
-      hand: { instanceId: string; defId: string }[];
-      active: SeenPokemon | null;
-      bench: (SeenPokemon | null)[];
-    };
-  };
-}): Seen | null {
-  if ((message.t !== "sync" && message.t !== "delta") || message.view === undefined) return null;
+/** 局面を運ぶメッセージから、画面の文言を読まずに対戦のどこにいるかを知るための値を取り出す。 */
+function seenIn(message: ServerMessage, last: Seen | null): Seen | null {
+  if (message.t !== "sync" && message.t !== "delta") return last;
   const { view } = message;
+  const asked = view.pending.find(({ player }) => player === view.viewer)?.ask.type ?? null;
   return {
-    stateVersion: message.stateVersion ?? -1,
-    phase: view.phase,
-    viewer: view.viewer,
-    turnPlayer: view.turnPlayer,
-    choice: view.choices.at(-1),
-    setup: message.setup?.kind ?? null,
-    hand: view.self.hand,
-    activeDefId: view.self.active?.stack.at(-1)?.defId ?? null,
-    benchCount: view.self.bench.filter((pokemon) => pokemon !== null).length,
+    stateVersion: message.stateVersion,
+    setup: view.setup,
+    asked,
+    placingSince: asked === "place" ? (last?.placingSince ?? message.stateVersion) : null,
   };
 }
 
@@ -362,200 +359,100 @@ function lastSeen(page: Page): () => Seen | null {
   let seen: Seen | null = null;
   page.on("websocket", (socket) => {
     socket.on("framereceived", ({ payload }) => {
-      seen = seenIn(JSON.parse(String(payload))) ?? seen;
+      seen = seenIn(JSON.parse(String(payload)), seen);
     });
   });
   return () => seen;
 }
 
 /**
- * 自分の番の途中で相手が選ぶ局面（きぜつしたあとにバトル場へ出すポケモンなど）は、きぜつまで
- * 指さないと来ない。準備も手番のプレイヤーでない側が選ぶので、その `phase` を書き換えて作る。
- * まとめて出す準備の状態も落とし、エンジンの選択を 1 つずつ答える画面にする。
+ * 1 手指し、その局面が届くまで待つ。待たずに続けると、古い局面を見て次の手を選ぶ。
+ * ポケモンを置く手の結果は指した座席にしか届かないので、どちらの画面が進んでもよい。
  */
-async function relabelSetupAsMain(page: Page): Promise<() => Seen | null> {
-  let seen: Seen | null = null;
-  await page.routeWebSocket(/\/ws\?/, (client) => {
-    const server = client.connectToServer();
-    server.onMessage((raw) => {
-      const message = JSON.parse(String(raw));
-      if (message.view?.phase === "setup") message.view.phase = "main";
-      if (message.setup !== undefined) message.setup = null;
-      seen = seenIn(message) ?? seen;
-      client.send(JSON.stringify(message));
-    });
-  });
-  return () => seen;
-}
-
-/** 1 手指し、その局面が届くまで待つ。待たずに続けると、古い局面を見て次の手を選ぶ。 */
-async function advance(a: Page, b: Page, seen: () => Seen | null): Promise<void> {
-  const before = seen()?.stateVersion ?? -1;
+async function advance(a: Page, b: Page): Promise<void> {
+  const versions = async () =>
+    (
+      await Promise.all(
+        [a, b].map((page) => page.locator("#table").getAttribute("data-state-version")),
+      )
+    ).join();
+  const before = await versions();
   expect(await playEither(a, b)).toBe(true);
-  await expect.poll(() => seen()?.stateVersion ?? -1).toBeGreaterThan(before);
+  await expect.poll(versions).not.toBe(before);
+}
+
+/** 対戦の準備を済ませる。 */
+async function finishSetup(a: Page, b: Page, seen: () => Seen | null): Promise<void> {
+  await expect.poll(seen).not.toBeNull();
+  while (seen()?.setup) await advance(a, b);
 }
 
 /**
- * `page` の座席が準備をまとめて出せるところまで進める。引き直す座席なら、たねのある相手が
- * 先にサイドまで進んでから引き直すので（公式ルールガイド「G 対戦準備」5.b）、手番の側に先に出させる。
+ * `page` の座席がポケモンを置くところまで、対戦の準備を進める。たねポケモンが無くて引き直す座席は、
+ * 相手が先に置くのを待つ。そのあいだは `page` に何も届かないので、進んだかは両方の画面で見る。
  */
-async function untilChoose(
-  page: Page,
-  other: Page,
-  seen: () => Seen | null,
-  seenOther: () => Seen | null,
-): Promise<void> {
-  await expect.poll(() => seen()?.phase).toBe("setup");
-  await expect.poll(() => seenOther()?.phase).toBe("setup");
-  while (seen()?.setup !== "choose") {
-    const before = seen()?.stateVersion ?? -1;
-    const mover = seen()?.choice?.owner === seen()?.viewer ? page : other;
-    await expect(mover.locator("#setup-submit:visible, #moves button").first()).toBeVisible();
-    expect(await playOne(mover)).toBe(true);
-    await expect.poll(() => seen()?.stateVersion ?? -1).toBeGreaterThan(before);
-  }
+async function untilPlacing(page: Page, other: Page, seen: () => Seen | null): Promise<void> {
+  await expect.poll(seen).not.toBeNull();
+  while (seen()?.asked !== "place") await advance(page, other);
 }
 
-/**
- * 両座席がそろって準備を出せる対戦を開く。片方だけが引き直す対戦では、たねのある側しか先に出せないので、
- * そうなったら閉じて別の対戦を開き直す。どちらになるかは seed で決まり、テストからは選べない。
- */
-async function pairBothChoosing(
-  browser: Browser,
-  errors: string[],
-  prefix: string,
-): Promise<{
-  a: Page;
-  b: Page;
-  seenA: () => Seen | null;
-  seenB: () => Seen | null;
-  close: () => Promise<void>;
-}> {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const [a, b, close] = await openPair(browser, errors);
-    const seenA = lastSeen(a);
-    const seenB = lastSeen(b);
-    await seatPair(a, b, `${prefix}-${Date.now()}-${attempt}`);
-    await expect.poll(() => seenA()?.phase).toBe("setup");
-    await expect.poll(() => seenB()?.phase).toBe("setup");
-    if (seenA()?.setup === "choose" && seenB()?.setup === "choose") {
-      return { a, b, seenA, seenB, close };
-    }
+/** 実際のポケカと同じく、両者が同時に置く。片方が置き終えても、もう片方は置き続けられる。 */
+test("対戦準備は、番を待たずに両座席がポケモンを置け、置き終えた側は相手を待つ", async ({
+  browser,
+  pageErrors,
+}) => {
+  let [a, b, close] = await openPair(browser, pageErrors);
+  let seenA = lastSeen(a);
+  let seenB = lastSeen(b);
+  for (;;) {
+    await seatPair(a, b, `じゅんび-${Date.now()}`);
+    await untilPlacing(a, b, seenA);
+    await expect
+      .poll(() => seenB()?.stateVersion ?? -1)
+      .toBeGreaterThanOrEqual(seenA()?.placingSince ?? Infinity);
+    // たねポケモンが無くて引き直す座席がいる対戦では、片方ずつ置く。同時に置く対戦に会うまで作る。
+    if (seenB()?.asked === "place") break;
     await close();
+    [a, b, close] = await openPair(browser, pageErrors);
+    seenA = lastSeen(a);
+    seenB = lastSeen(b);
   }
-  throw new Error("両座席がそろって準備を出せる対戦が開けない");
-}
 
-/**
- * 実際のポケカでは両者が裏向きで同時に置く。エンジンは 1 人ずつの選択に並べるが、
- * 番の来ていない側の答えもサーバが預かるので、後攻が先に出しても待たされない。
- */
-test("対戦準備は、番を待たずに両座席がバトル場とベンチを選んで出せる", async ({
-  browser,
-  pageErrors,
-}) => {
-  const { a, b, seenA, seenB, close } = await pairBothChoosing(browser, pageErrors, "じゅんび");
-
-  const [first, second] = seenA()?.choice?.owner === seenA()?.viewer ? [a, b] : [b, a];
-  const seenSecond = second === a ? seenA : seenB;
-  const active = second.locator("#setup-active button").first();
-  await active.click();
-  await expect(active).toHaveAttribute("aria-pressed", "true");
-  const pickedId = await active.getAttribute("data-instance-id");
-  const pickedDefId = seenSecond()?.hand.find((card) => card.instanceId === pickedId)?.defId;
-  const benchable = await second.locator("#setup-bench button").count();
-  if (benchable > 0) await second.locator("#setup-bench button").first().click();
-  await second.locator("#setup-submit").click();
-
-  // 出した側は待ちになり、まだ選んでいる先攻もそのまま選べる。
-  await expect(second.locator("#setup")).toBeHidden();
-  await expect(second.locator("#move-prompt")).toBeVisible();
-  await expect(second.locator("#moves button")).toHaveCount(0);
-  await expect(second.locator("#moves .waiting")).toHaveCount(0);
-  await expect(first.locator("#setup")).toBeVisible();
-
-  await first.locator("#setup-active button").first().click();
-  await first.locator("#setup-submit").click();
-  await expect.poll(() => seenSecond()?.phase).not.toBe("setup");
-  expect(seenSecond()?.activeDefId).toBe(pickedDefId);
-  expect(seenSecond()?.benchCount).toBe(benchable > 0 ? 1 : 0);
-  for (const page of [a, b]) {
-    await expect(page.locator("#setup")).toBeHidden();
-    await expect(page.locator("#move-prompt")).toBeHidden();
+  while (seenB()?.asked === "place") {
+    const before = seenB()?.stateVersion ?? -1;
+    expect(await playOne(b)).toBe(true);
+    await expect.poll(() => seenB()?.stateVersion ?? -1).toBeGreaterThan(before);
   }
+  await expect(b.locator('#self [data-zone="active"] .card[data-def-id]')).toHaveCount(1);
+  await expect(b.locator("#moves button")).toHaveCount(0);
+  await expect(b.locator("#move-prompt")).not.toBeEmpty();
+  expect(seenA()?.asked).toBe("place");
+  await expect(a.locator("#moves button").first()).toBeVisible();
+
+  await finishSetup(a, b, seenA);
+  await expect.poll(() => seenB()?.setup).toBe(false);
+  // 置いたポケモンは、表にしても同じ場所にいる。
+  await expect(b.locator('#self [data-zone="active"] .card[data-def-id]')).toHaveCount(1);
 
   await close();
 });
 
-test("「準備を終える」は返事が来るまで押せず、続けて押しても答えは 1 通だけ送る", async ({
-  browser,
-  pageErrors,
-}) => {
-  const room = `にどおし-${Date.now()}`;
-  const [a, b, close] = await openPair(browser, pageErrors);
-  const seenA = lastSeen(a);
-  let seenB: Seen | null = null;
-  let setups = 0;
-  // 答えを送ってからの返事は止めておき、押せなくなっているかを返事の前に確かめる。
-  const hold: { queue: (() => void)[] | null } = { queue: null };
-  await b.routeWebSocket(/\/ws\?/, (client) => {
-    const server = client.connectToServer();
-    client.onMessage((raw) => {
-      if (JSON.parse(String(raw)).t === "setup") {
-        setups += 1;
-        hold.queue ??= [];
-      }
-      server.send(raw);
-    });
-    server.onMessage((raw) => {
-      const deliver = () => {
-        seenB = seenIn(JSON.parse(String(raw))) ?? seenB;
-        client.send(raw);
-      };
-      if (hold.queue === null) deliver();
-      else hold.queue.push(deliver);
-    });
+for (const [turnPlayer, state] of [
+  [0, "their-choice"],
+  [1, "their-turn"],
+] as const) {
+  /** 手番のプレイヤーでない側が選ぶ局面（きぜつしたあとにバトル場へ出すポケモンなど）がある。 */
+  test(`相手が選んでいるあいだ、${turnPlayer === 0 ? "自分" : "相手"}の番なら ${state} と出す`, async ({
+    page,
+  }) => {
+    const sync = crowdedSync(5);
+    sync.view.turnPlayer = turnPlayer;
+    sync.view.pending = [{ player: 1, ask: { type: "promote" } }];
+    sync.legalMoves = null;
+    await openWith(page, sync);
+    await expect(page.locator("#moves .waiting")).toHaveAttribute("data-state", state);
   });
-  await seatPair(a, b, room);
-  await untilChoose(b, a, () => seenB, seenA);
-
-  await b.locator("#setup-active button").first().click();
-  await b.locator("#setup-submit").dblclick();
-  await expect(b.locator("#setup-submit")).toBeDisabled();
-  await expect.poll(() => setups).toBe(1);
-
-  const queued = hold.queue ?? [];
-  hold.queue = null;
-  for (const deliver of queued) deliver();
-  await expect(b.locator("#setup")).toBeHidden();
-  expect(setups).toBe(1);
-
-  await close();
-});
-
-test("自分の番の途中で相手が選んでいるあいだは、相手の番と出さない", async ({
-  browser,
-  pageErrors,
-}) => {
-  const room = `とちゅう-${Date.now()}`;
-  const [a, b, close] = await openPair(browser, pageErrors);
-  const seen = await relabelSetupAsMain(a);
-  await relabelSetupAsMain(b);
-  await seatPair(a, b, room);
-  await expect.poll(() => seen()?.choice?.kind).toBeDefined();
-
-  // どちらが先に選ぶかは引き直しで変わる（公式ルールガイド「G 対戦準備」5.b）ので、選択の持ち主で待つ。
-  while (seen()?.choice?.owner !== seen()?.turnPlayer) await advance(a, b, seen);
-  const [first, second] = seen()?.turnPlayer === seen()?.viewer ? [a, b] : [b, a];
-  await expect(second.locator("#moves .waiting")).toHaveAttribute("data-state", "their-turn");
-
-  // 準備のあいだ番は先攻のままで、後攻が選ぶ局面が来る。
-  while (seen()?.choice?.owner === seen()?.turnPlayer) await advance(a, b, seen);
-  expect(seen()?.choice).toBeDefined();
-  await expect(first.locator("#moves .waiting")).toHaveAttribute("data-state", "their-choice");
-
-  await close();
-});
+}
 
 /**
  * 相手が引き直したことは、相手に番が回る前に起きる。対戦ログに流れるだけだと、準備を選んでいるうちに
@@ -573,10 +470,11 @@ test("引き直しで見せた手札は、準備のあいだ開いた欄に並�
     server.onMessage((raw) => {
       const message = JSON.parse(String(raw));
       if (message.view !== undefined && Array.isArray(message.mulligans)) {
-        const shown = message.view.self.hand.map((card: { defId: string }) => card.defId);
-        message.mulligans = [{ player: 1 - message.view.viewer, cards: shown }];
+        const { view } = message as SyncMessage;
+        const shown = view.players[view.viewer as 0 | 1].hand!.map(({ def }) => def);
+        message.mulligans = [{ player: view.viewer === 0 ? 1 : 0, cards: shown }];
       }
-      seenA.last = seenIn(message) ?? seenA.last;
+      seenA.last = seenIn(message, seenA.last);
       client.send(JSON.stringify(message));
     });
   });
@@ -589,14 +487,14 @@ test("引き直しで見せた手札は、準備のあいだ開いた欄に並�
   await expect(row).toHaveCount(1);
   await expect(row.locator(".card")).not.toHaveCount(0);
 
-  while (seenA.last?.phase === "setup") await advance(a, b, () => seenA.last);
+  await finishSetup(a, b, () => seenA.last);
   await expect(panel).toBeVisible();
   await expect(panel).not.toHaveAttribute("open", "");
 
   // 対戦が始まってから開いた欄は、次の局面が届いても開いたままにする。
   await panel.locator("summary").click();
   await expect(panel).toHaveAttribute("open", "");
-  await advance(a, b, () => seenA.last);
+  await advance(a, b);
   await expect(panel).toHaveAttribute("open", "");
 
   await close();
@@ -658,7 +556,7 @@ test("コインを投げたイベントが届くと投げた数だけコイン�
   const room = `こいん-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
   // 盤面に合ったイベントを作るため、最後に届いた局面を覚えておき、それに載せて送る。
-  const held: { last: Record<string, any> | null; client: WebSocketRoute | null } = {
+  const held: { last: SyncMessage | DeltaMessage | null; client: WebSocketRoute | null } = {
     last: null,
     client: null,
   };
@@ -673,43 +571,31 @@ test("コインを投げたイベントが届くと投げた数だけコイン�
   });
   const seenA = lastSeen(a);
   await seatPair(a, b, room);
-  await expect.poll(() => seenA()?.phase).toBe("setup");
-  while (seenA()?.phase === "setup") await advance(a, b, seenA);
+  await finishSetup(a, b, seenA);
   // 負荷の高い実行では、`seenA` が対戦の始まった局面を見たときに、`held.last` がまだ準備の局面のことがあった。
   await expect.poll(() => held.last?.stateVersion === seenA()?.stateVersion).toBe(true);
 
   // 続けて届いたコインで入れ替わるところまで確かめるので、1 つずつ待たせずに一度に出す。
   await setMotion(a, false);
-  const view = held.last!.view;
-  const target = view.self.active.inPlayId as string;
-  const header = { seq: 0, turn: view.turn, window: { kind: "turn", player: view.turnPlayer } };
-  held.client!.send(
-    JSON.stringify({
-      ...held.last,
-      t: "delta",
-      events: [
-        {
-          ...header,
-          actor: view.viewer,
-          source: null,
-          kind: "coin-flipped",
-          player: view.viewer,
-          results: [true, false, true],
-        },
-        {
-          ...header,
-          actor: 1 - view.viewer,
-          source: null,
-          kind: "damage-dealt",
-          target,
-          amount: 30,
-          beforeDamage: 0,
-          afterDamage: 30,
-          cause: { kind: "damage-counter" },
-        },
-      ],
-    }),
-  );
+  const { view, stateVersion } = held.last!;
+  const self = view.viewer as 0 | 1;
+  const rival = self === 0 ? 1 : 0;
+  const send = (events: PlayerEvent[]) => {
+    const delta: DeltaMessage = { t: "delta", stateVersion, events, view, legalMoves: null };
+    held.client!.send(JSON.stringify(delta));
+  };
+  const flipped = (player: 0 | 1, heads: boolean): PlayerEvent => ({
+    type: "coinFlipped",
+    player,
+    heads,
+  });
+  const fieldNo = view.players[self].field.find(({ slot }) => slot === 0)!.fieldNo!;
+  send([
+    flipped(self, true),
+    flipped(self, false),
+    flipped(self, true),
+    { type: "damaged", player: self, fieldNo, amount: 30 },
+  ]);
 
   const coins = a.locator(".showcase .coin");
   await expect(coins).toHaveCount(3);
@@ -720,21 +606,13 @@ test("コインを投げたイベントが届くと投げた数だけコイン�
 
   // 次のコインが出たら入れ替える。続けて取ったサイドはログでも 1 行に畳む。
   const logged = await a.locator("#events li").count();
-  const opponent = 1 - view.viewer;
-  const coin = { ...header, actor: opponent, source: null, kind: "coin-flipped", player: opponent };
-  const prize = { ...header, actor: opponent, source: null, kind: "prize-taken-hidden" };
-  held.client!.send(
-    JSON.stringify({
-      ...held.last,
-      t: "delta",
-      events: [
-        ...Array.from({ length: 5 }, () => ({ ...coin, results: [false] })),
-        { ...prize, player: opponent, count: 2 },
-        { ...prize, player: opponent, count: 2 },
-      ],
-    }),
-  );
-  await expect(a.locator("#events li")).toHaveCount(logged + 6);
+  const taken: PlayerEvent = {
+    type: "prizeTaken",
+    player: rival,
+    moved: transfer("prizes", "hand", { owner: rival, at: [0] }),
+  };
+  send([flipped(rival, false), taken, taken]);
+  await expect(a.locator("#events li")).toHaveCount(logged + 2);
   await expect(coins).toHaveCount(1);
 
   await close();
@@ -748,9 +626,8 @@ test("名前の表が局面より遅れて届いたら、準備の候補の名�
   const room = `なまえ-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
   const seenA = lastSeen(a);
-  const seenB = lastSeen(b);
   await seatPair(a, b, room);
-  await untilChoose(a, b, seenA, seenB);
+  await untilPlacing(a, b, seenA);
 
   const names = gate();
   await a.route("**/api/cards", async (route) => {
@@ -758,7 +635,7 @@ test("名前の表が局面より遅れて届いたら、準備の候補の名�
     await route.continue();
   });
   await a.reload();
-  const candidate = a.locator("#setup-active button").first();
+  const candidate = a.locator("#moves button").first();
   await expect(candidate).toBeVisible();
   const before = await candidate.textContent();
   names.open();
@@ -964,11 +841,8 @@ test("読み込み直しても、指していた座席へ戻る", async ({ brows
  * 二度と出ない**ので、その人はこのブラウザで指せなくなる。
  */
 test("サーバが知らない座席を覚えていたら、マッチングの画面へ戻す", async ({ page }) => {
+  await storeSeat(page, { seat: 0, seatToken: "もう無い座席" });
   await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "もう無い座席" })),
-  );
-  await page.reload();
 
   await expect(page.locator("#join")).toBeVisible();
   await expect(page.locator("#table")).toBeHidden();
@@ -984,13 +858,10 @@ test("サーバが知らない座席を覚えていたら、マッチングの�
  * これを「サーバが座席を知らない」と読んで捨てると、続いている対戦へ戻れず時間切れで負ける。
  */
 test("繋がらずに閉じただけなら、座席を覚えたままマッチングの画面を出す", async ({ page }) => {
-  await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "つづいている座席" })),
-  );
+  await storeSeat(page, { seat: 0, seatToken: "つづいている座席" });
   // 何も届かないまま閉じる形を作る。
   await page.routeWebSocket(/\/ws\?/, (ws) => ws.close());
-  await page.reload();
+  await page.goto("./");
 
   // 開いた直後は盤面の画面が出るので、閉じたあとにしか起きないことを待ってから見る。
   await expect(page.locator("#join")).toBeVisible();
@@ -1008,17 +879,15 @@ test("終わった座席を捨てても、別のタブが置いた座席は残�
   const stale = watch(await context.newPage(), pageErrors);
   const fresh = watch(await context.newPage(), pageErrors);
   const next = JSON.stringify({ seat: 1, seatToken: "あたらしい座席" });
-  await Promise.all([stale.goto("./"), fresh.goto("./")]);
-  await stale.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "おわった座席" })),
-  );
+  await fresh.goto("./");
+  await storeSeat(stale, { seat: 0, seatToken: "おわった座席" });
   // 古いタブが断られる前に、別のタブが新しい座席を置く。
   await stale.routeWebSocket(/\/ws\?/, async (ws) => {
     await fresh.evaluate((seat) => localStorage.setItem("poke-seat", seat), next);
     ws.send(JSON.stringify({ t: "error", message: "座席が見つからない", code: "seat-not-found" }));
     void ws.close();
   });
-  await stale.reload();
+  await stale.goto("./");
 
   await expect(stale.locator("#join")).toBeVisible();
   expect(await stale.evaluate(() => localStorage.getItem("poke-seat"))).toBe(next);
@@ -1105,19 +974,8 @@ async function chooseFirst(a: Page, b: Page): Promise<void> {
     .toBe(true);
 }
 
-/**
- * どちらかの座席で 1 手ぶん局面を動かす。準備は両座席がそろってはじめて動くので、
- * 出せる座席がそろって出す。
- */
+/** どちらかの座席で 1 手ぶん局面を動かす。 */
 async function playEither(a: Page, b: Page): Promise<boolean> {
-  const setup = [];
-  for (const page of [a, b]) if (await page.locator("#setup-submit").isVisible()) setup.push(page);
-  if (setup.length > 0) {
-    for (const page of setup) await playOne(page);
-    // マリガンの追加ドローを答えていない座席は、まだ準備を出せない。それを答えれば局面が動く。
-    for (const page of [a, b]) if (!setup.includes(page)) await playOne(page);
-    return true;
-  }
   for (let attempt = 0; attempt < 6; attempt += 1) {
     if ((await playOne(a)) || (await playOne(b))) return true;
   }
@@ -1281,10 +1139,7 @@ test("繋ぎ直しを待っているタブは、同じ座席を別のタブが�
 
 /** 繋がらない状態が続くあいだ、間を空けずに繋ぎに行くと、サーバが戻った瞬間に全員が押し寄せる。 */
 test("繋がらないあいだは、間隔を空けて繋ぎ直す", async ({ page }) => {
-  await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "つづいている座席" })),
-  );
+  await storeSeat(page, { seat: 0, seatToken: "つづいている座席" });
   let opened = 0;
   // 毎回、サーバが座席を知っている印を返してからすぐ切れる。繋がるたびに間隔を戻すと、
   // この形では 1 秒おきに繋ぎに行き続ける。
@@ -1293,7 +1148,7 @@ test("繋がらないあいだは、間隔を空けて繋ぎ直す", async ({ pa
     ws.send(JSON.stringify({ t: "pending", toss: null }));
     void ws.close();
   });
-  await page.reload();
+  await page.goto("./");
 
   await expect(page.locator("#connection")).toHaveAttribute("data-state", "reconnecting");
   await page.waitForTimeout(4_000);
@@ -1315,14 +1170,10 @@ test("観戦のリンクを開くと、プレイヤーを作らずに両者の�
 }) => {
   const room = `かんせん-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
-
-  await Promise.all([a.goto("./"), b.goto("./")]);
-  await join(a, room);
-  await expect(a.locator("#join-status")).not.toBeEmpty();
-  await join(b, room);
-  await chooseFirst(a, b);
-  await seated(a);
-  await seated(b);
+  const seenA = lastSeen(a);
+  await seatPair(a, b, room);
+  // 準備のあいだの手は、観戦者に見せるイベントを出さない。
+  await finishSetup(a, b, seenA);
   await expect(a.locator("#watch-link")).not.toHaveValue("");
   const link = await a.locator("#watch-link").inputValue();
 
@@ -1364,17 +1215,14 @@ test("観戦のリンクが通らなければ、そう出して終わる", async
  */
 test("`ping` に答えなくなった接続は、閉じるのを待たずに繋ぎ直す", async ({ page }) => {
   await page.clock.install();
-  await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "つづいている座席" })),
-  );
+  await storeSeat(page, { seat: 0, seatToken: "つづいている座席" });
   let opened = 0;
   // 1 本目は座席を知っている印を返したあと、閉じずに黙る。
   await page.routeWebSocket(/\/ws\?/, (ws) => {
     opened += 1;
     if (opened === 1) ws.send(JSON.stringify({ t: "pending", toss: null }));
   });
-  await page.reload();
+  await page.goto("./");
   await expect.poll(() => opened).toBe(1);
   // 印が画面に届くのを待つ。届く前に時計を進めると、印の無い接続として切られる。
   await page.waitForTimeout(500);
@@ -1394,10 +1242,7 @@ test("`ping` に答えなくなった接続は、閉じるのを待たずに繋�
  */
 test("タイマーが大きく遅れても、`ping` に答えている接続は切らない", async ({ page }) => {
   await page.clock.install();
-  await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "つづいている座席" })),
-  );
+  await storeSeat(page, { seat: 0, seatToken: "つづいている座席" });
   let opened = 0;
   let pings = 0;
   await page.routeWebSocket(/\/ws\?/, (ws) => {
@@ -1409,7 +1254,7 @@ test("タイマーが大きく遅れても、`ping` に答えている接続は�
       ws.send(JSON.stringify({ t: "pong" }));
     });
   });
-  await page.reload();
+  await page.goto("./");
   await expect.poll(() => opened).toBe(1);
   await page.waitForTimeout(500);
 
@@ -1427,7 +1272,10 @@ test("タイマーが大きく遅れても、`ping` に答えている接続は�
 test("観戦中に切れたら、繋ぎ直して続きを映す", async ({ browser, pageErrors }) => {
   const room = `かんせんもどる-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
+  const seenA = lastSeen(a);
   await seatPair(a, b, room);
+  // 準備のあいだの手は、観戦者に見せるイベントを出さない。
+  await finishSetup(a, b, seenA);
   await expect(a.locator("#watch-link")).not.toHaveValue("");
   const link = await a.locator("#watch-link").inputValue();
 
@@ -1580,9 +1428,7 @@ test("自分のシェアのコミットがすり替えられていたら、合�
       const message = JSON.parse(String(raw));
       if (message.t === "ended") {
         message.seedShares[1] = forged;
-        message.seed = sha256(
-          `seed:${message.seedNonce}:${message.seedShares[0] ?? ""}:${forged}`,
-        ).slice(0, 32);
+        message.seed = sha256(`seed:${message.seedNonce}:${message.seedShares[0] ?? ""}:${forged}`);
       }
       client.send(JSON.stringify(message));
     });
@@ -1618,10 +1464,7 @@ test("相手のシェアが使われていなければ、そう出す", async ({
       const message = JSON.parse(String(raw));
       if (message.t === "ended") {
         message.seedShares[1] = null;
-        message.seed = sha256(`seed:${message.seedNonce}:${message.seedShares[0] ?? ""}:`).slice(
-          0,
-          32,
-        );
+        message.seed = sha256(`seed:${message.seedNonce}:${message.seedShares[0] ?? ""}:`);
       }
       client.send(JSON.stringify(message));
     });
@@ -1883,7 +1726,6 @@ test("画像を読めなかったカードは、名前の面で残る", async ({
   const room = `がぞうなし-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
   const seenA = lastSeen(a);
-  const seenB = lastSeen(b);
   const asked: string[] = [];
   await withCardImages(a, (route) => {
     asked.push(new URL(route.request().url()).pathname);
@@ -1895,8 +1737,7 @@ test("画像を読めなかったカードは、名前の面で残る", async ({
   await expect(a.locator("#join-status")).not.toBeEmpty();
   await join(b, room);
   await chooseFirst(a, b);
-  await expect.poll(() => seenA()?.phase).toBe("setup");
-  await expect.poll(() => seenB()?.phase).toBe("setup");
+  await expect.poll(() => seenA()?.setup).toBe(true);
 
   const hand = a.locator('#self [data-zone="hand"] .card');
   await expect(hand.first()).toBeVisible();
@@ -1907,10 +1748,8 @@ test("画像を読めなかったカードは、名前の面で残る", async ({
    * 盤面は 1 手ごとに描き直す。読めなかった画像を覚えていないと、公式が落ちているあいだ
    * 1 手ごとに全部のカードを頼み直す。準備が終わる手で相手の場が表になり、初めて出る画像は頼む。
    */
-  const events = a.locator("#events li");
-  const seen = await events.count();
-  expect(await playEither(a, b)).toBe(true);
-  await expect(events).not.toHaveCount(seen);
+  await finishSetup(a, b, seenA);
+  await expect(a.locator("#opponent .card[data-def-id]").first()).toBeVisible();
   expect(asked.length).toBeGreaterThan(0);
   expect(new Set(asked).size).toBe(asked.length);
 
@@ -1950,7 +1789,7 @@ test("手を打って盤面を描き直しても、出ていた画像の要素�
       }),
       BOARD_IMAGES,
     );
-    await advance(a, b, seenA);
+    await advance(a, b);
     const drawn = seenA()?.stateVersion;
     if (drawn === undefined) throw new Error("局面が届いていない");
     await expect
@@ -2044,7 +1883,7 @@ const OFFICIAL_PAGE = "https://www.pokemon-card.com/deck/confirm.html/deckID/**"
 /** カード ID → それを収録に持つ `defId`。 */
 function cardIds(): Map<string, string[]> {
   const built = new Map<string, string[]>();
-  for (const def of loadGeneratedCards()) {
+  for (const def of catalog().cards) {
     for (const print of def.prints) {
       built.set(print.cardID, [...(built.get(print.cardID) ?? []), def.defId]);
     }
@@ -2213,7 +2052,7 @@ test("カードにマウスを載せると横に大きく出て、外すと消�
     );
   for (let attempt = 0; !(await opponentCanMove()); attempt += 1) {
     expect(attempt).toBeLessThan(20);
-    await advance(a, b, seenA);
+    await advance(a, b);
   }
   await hand.last().hover();
   await expect(preview).toBeVisible();
@@ -2458,93 +2297,73 @@ test("公式サイトの返事を待つあいだにデッキを組み替えた�
 /**
  * 中盤の混んだ局面を 1 通の `sync` にする。両者のベンチが埋まり、進化とエネルギーとどうぐが載り、
  * 手札も多い。盤面の大きさだけを見るので、手はサーバに頼まず、この局面を直に送る。
+ *
+ * 座席 0 の場の番号は 1（バトル場）から 6、座席 1 は 11（バトル場）から 16。
  */
-function crowdedSync(handSize: number): object {
-  const defs = loadGeneratedCards();
-  const pick = (matches: (def: (typeof defs)[number]) => boolean): string =>
-    (defs.find(matches) as (typeof defs)[number]).defId;
-  const basic = pick((def) => def.kind === "pokemon" && def.evolutionStage === "basic");
-  const stage2 = pick((def) => def.kind === "pokemon" && def.evolutionStage === "stage2");
-  const energy = pick((def) => def.kind === "energy");
-  const tool = pick((def) => def.kind === "trainer" && def.trainerKind === "tool");
-  const item = pick((def) => def.kind === "trainer" && def.trainerKind === "item");
-  const stadium = pick((def) => def.kind === "trainer" && def.trainerKind === "stadium");
+function crowdedSync(handSize: number): SyncMessage {
+  const { cards } = catalog();
+  const pick = (matches: (def: CardEntry) => boolean): string => cards.find(matches)!.defId;
+  const basic = pick((def) => def.kind === "pokemon" && def.pokemon.stage === "basic");
+  const stage2 = pick((def) => def.kind === "pokemon" && def.pokemon.stage === "stage2");
+  const energy = pick((def) => def.kind === "basicEnergy");
+  const tool = pick((def) => def.kind === "tool");
+  const item = pick((def) => def.kind === "item");
+  const stadium = pick((def) => def.kind === "stadium" && def.half === null);
 
-  let serial = 0;
-  const card = (defId: string): object => ({ instanceId: `c${++serial}`, defId });
-  const pokemon = (top: string, damage: number, conditions: string[] = []): object => ({
-    inPlayId: `p${++serial}`,
-    stack: [basic, top].map(card),
-    attached: [energy, energy, energy, tool].map(card),
-    damage,
-    conditions: conditions.map((kind) => ({ kind })),
-    pendingKnockoutCause: null,
-    placedOnTurn: 1,
-    becameActiveOnTurn: null,
+  let serial = 100;
+  const next = (def: string): CardView => cardOf(++serial, def);
+  const crowded = (fieldNo: number, slot: number, damage: number, conditions: Condition[] = []) =>
+    pokemon(fieldNo, slot, [basic, stage2].map(next), {
+      attached: [energy, energy, energy, tool].map(next),
+      damage,
+      conditions,
+    });
+  const field = (first: number, damage: number, condition: Condition) => [
+    crowded(first, 0, damage, [condition]),
+    ...Array.from({ length: 5 }, (_, index) => crowded(first + 1 + index, index + 1, index * 10)),
+  ];
+  const piles = () => ({
+    prizes: 3,
+    discard: [item, energy, tool].map(next),
+    lost: [item, energy, tool].map(next),
+    deck: 20,
   });
-  const bench = (): object[] =>
-    Array.from({ length: 5 }, (_, index) => pokemon(stage2, index * 10));
-  const pile = (): object[] => [item, energy, tool].map(card);
-  const common = { prizeCount: 3, faceUpPrizes: [], discard: pile(), lostZone: pile() };
   const hand = Array.from({ length: handSize }, (_, index) =>
-    card([basic, stage2, energy, tool, item][index % 5] as string),
+    next([basic, stage2, energy, tool, item][index % 5]!),
   );
-  const active = pokemon(stage2, 120, ["poisoned"]);
-  const benched = bench();
-  const targets = [active, ...benched].map((each) => (each as { inPlayId: string }).inPlayId);
+  const self = sideOf({ ...piles(), hand, field: field(1, 120, "poisoned") });
+  const rival = sideOf({ ...piles(), handCount: 30, field: field(11, 90, "asleep") });
   // 手札の同じカードはエンジンが 1 枚に畳むので、つける手はつける先の数だけ並ぶ。
-  const first = (defId: string): string =>
-    (hand as { instanceId: string; defId: string }[]).find((each) => each.defId === defId)!
-      .instanceId;
-  const attach = (type: string, defId: string): object[] =>
-    targets.map((target) => ({ type, player: 0, cardInstanceId: first(defId), target }));
+  const first = (def: string): number => hand.find((each) => each.def === def)!.card;
+  const targets = self.field.map(({ fieldNo }) => fieldNo!);
   return {
     t: "sync",
     matchId: "混んだ局面",
     seat: 0,
     stateVersion: 1,
-    view: {
-      phase: "main",
+    view: viewOf(0, [self, rival], {
       turn: 9,
-      turnPlayer: 0,
-      turnFlags: {},
-      choices: [],
-      outcome: null,
-      viewer: 0,
-      stadium: card(stadium),
-      self: {
-        ...common,
-        hand,
-        deckCount: 20,
-        active,
-        bench: benched,
-      },
-      opponent: {
-        ...common,
-        handCount: 30,
-        deckCount: 20,
-        active: pokemon(stage2, 90, ["asleep"]),
-        bench: bench(),
-      },
-    },
+      stadium: next(stadium),
+      pending: [{ player: 0, ask: { type: "main" } }],
+    }),
     legalMoves: [
-      ...attach("AttachEnergy", energy),
-      ...attach("AttachTool", tool),
-      { type: "Attack", player: 0, attackIndex: 0 },
-      { type: "EndTurn", player: 0 },
+      ...targets.map((target): Move => ({ type: "attachEnergy", card: first(energy), target })),
+      ...targets.map((target): Move => ({ type: "playTrainer", card: first(tool), target })),
+      { type: "attack", card: self.field[0]!.stack!.at(-1)!.card, index: 0 },
+      { type: "endTurn" },
     ],
-    setup: null,
-    deckPlacement: null,
-    answerDestinations: null,
-    revealedCards: null,
-    attacks: null,
     mulligans: [],
     firstPlayer: 0,
     toss: 0,
-    toMove: 0,
     seedCommit: "0".repeat(64),
     spectatorToken: "観戦",
   };
+}
+
+/** 局面を、座席 0 が `ask` に答える選択にする。 */
+function asking(sync: SyncMessage, ask: Ask, legalMoves: Move[]): void {
+  sync.view.pending = [{ player: 0, ask }];
+  sync.legalMoves = legalMoves;
 }
 
 /** 要素の枠がすべて `bounds` の中にあること。スクロールで隠れた部分も枠は返るので、見えているかをこれで見る。 */
@@ -2650,28 +2469,24 @@ for (const viewport of [
 test("観戦の画面でも、両者の盤面と手番の表示が 1 画面に収まる", async ({ page }) => {
   const viewport = { width: 1920, height: 900 };
   await page.setViewportSize(viewport);
-  const { view, toMove } = crowdedSync(20) as {
-    view: { self: { hand: unknown[] }; opponent: object; stadium: object };
-    toMove: number;
+  const { view } = crowdedSync(20);
+  const [self, rival] = view.players;
+  const message: SpectatorSyncMessage = {
+    t: "spectator-sync",
+    stateVersion: 1,
+    view: {
+      ...view,
+      viewer: "spectator",
+      players: [{ ...self, hand: null }, rival],
+    },
+    firstPlayer: 0,
+    toss: 0,
+    seats: [
+      { displayName: "長い名前を付けたプレイヤー".repeat(3), rating: 1500 },
+      { displayName: "ななし", rating: 1500 },
+    ],
   };
-  const { hand, ...shown } = view.self;
-  await page.routeWebSocket(/\/ws\?/, (ws) =>
-    ws.send(
-      JSON.stringify({
-        t: "spectator-sync",
-        view: {
-          ...view,
-          viewer: "spectator",
-          players: [{ ...shown, handCount: hand.length }, view.opponent],
-        },
-        seats: [
-          { displayName: "長い名前を付けたプレイヤー".repeat(3), rating: 1500 },
-          { displayName: "ななし", rating: 1500 },
-        ],
-        toMove,
-      }),
-    ),
-  );
+  await page.routeWebSocket(/\/ws\?/, (ws) => ws.send(JSON.stringify(message)));
   await page.goto("./watch/観戦");
   await expect(page.locator("#watch-side-0 .zone.bench .card").first()).toBeVisible();
 
@@ -2693,37 +2508,17 @@ test("観戦の画面でも、両者の盤面と手番の表示が 1 画面に�
   expect(overlaps(name, backs)).toBe(false);
 });
 
-interface HeldCard {
-  instanceId: string;
-  defId: string;
-}
-interface CrowdedSync {
-  view: {
-    choices: object[];
-    self: {
-      hand: HeldCard[];
-      active: { inPlayId: string; attached: HeldCard[] };
-      deckCount: number;
-    };
-    opponent: { handCount: number };
-  };
-  legalMoves: object[];
-}
-
 /**
  * 局面を 1 通の `sync` で直に送る画面を開く。返す配列に、画面が送った手が溜まる。
  * `reply` があれば、手が届くたびに、それが返したメッセージをサーバの返事として送る。
  */
 async function openWith(
   page: Page,
-  sync: object,
-  reply?: (move: object) => object,
-): Promise<{ move: object; offered?: number[] }[]> {
-  const sent: { move: object; offered?: number[] }[] = [];
-  await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "混んだ局面" })),
-  );
+  sync: SyncMessage,
+  reply?: (move: Move) => ServerMessage,
+): Promise<{ move: Move; offered?: number[] }[]> {
+  const sent: { move: Move; offered?: number[] }[] = [];
+  await storeSeat(page, { seat: 0, seatToken: "混んだ局面" });
   await page.routeWebSocket(/\/ws\?/, (ws) => {
     ws.onMessage((raw) => {
       const message = JSON.parse(String(raw));
@@ -2733,7 +2528,7 @@ async function openWith(
     });
     ws.send(JSON.stringify(sync));
   });
-  await page.reload();
+  await page.goto("./");
   // 名前の表は盤面より遅れて届くことがあり、届くまでは見出しもカードもカードの識別子のまま描かれる。
   // 届く早さは開くたびに違うので、届く前に返すと、開き直した前後の見出しを比べたときに食い違う。
   await expect(page.locator("#table .card[data-def-id]").first()).not.toHaveAttribute(
@@ -2743,20 +2538,24 @@ async function openWith(
   return sent;
 }
 
+const selfOf = (sync: SyncMessage) => sync.view.players[0];
+const handOf = (sync: SyncMessage) => selfOf(sync).hand!;
+const handDefs = (sync: SyncMessage) => [...new Set(handOf(sync).map(({ def }) => def))];
+const fieldNoOf = (sync: SyncMessage, player: 0 | 1, slot: number) =>
+  sync.view.players[player].field[slot]!.fieldNo!;
+
 test("番を終える手は指せる手の並びに混ぜず、盤面の決まった場所のボタンで指す", async ({ page }) => {
-  const sync = crowdedSync(5) as CrowdedSync;
-  const sent = await openWith(page, sync);
+  const sent = await openWith(page, crowdedSync(5));
   await page.click("#all-moves > summary");
   await expect(page.locator("#moves button")).toHaveCount(3);
   await expect(page.locator("#moves button", { hasText: "番を終わる" })).toHaveCount(0);
   await page.click("#end-turn");
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]!.move).toEqual({ type: "EndTurn", player: 0 });
+  expect(sent[0]!.move).toEqual({ type: "endTurn" });
 });
 
 test("番の中の手は畳んだ「すべての手」に入れ、開けば並ぶ", async ({ page }) => {
-  const sync = crowdedSync(5) as CrowdedSync;
-  await openWith(page, sync);
+  await openWith(page, crowdedSync(5));
   const all = page.locator("#all-moves");
   const first = page.locator("#moves button").first();
   await expect(all).not.toHaveAttribute("open");
@@ -2768,7 +2567,7 @@ test("番の中の手は畳んだ「すべての手」に入れ、開けば並�
 test("つける先だけが違う手は 1 つにまとめ、載せると先をすべて囲み、押すと盤面で先を選ぶ", async ({
   page,
 }) => {
-  const sync = crowdedSync(20) as CrowdedSync;
+  const sync = crowdedSync(20);
   const sent = await openWith(page, sync);
   await page.click("#all-moves > summary");
   const buttons = page.locator("#moves button");
@@ -2797,10 +2596,10 @@ test("つける先だけが違う手は 1 つにまとめ、載せると先を�
   await expect(page.locator("#pick-prompt")).toBeVisible();
   await expect(page.locator("#end-turn")).toHaveCount(0);
   await expect(page.locator("#table .pokemon[data-choosable]")).toHaveCount(6);
-  const { target } = sync.legalMoves[3] as { target: string };
-  await page.click(`#table .pokemon[data-in-play-id="${target}"]`);
+  const move = sync.legalMoves![3] as Extract<Move, { type: "attachEnergy" }>;
+  await page.click(`#table .pokemon[data-field-no="${move.target}"]`);
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]!.move).toEqual(sync.legalMoves[3]);
+  expect(sent[0]!.move).toEqual(move);
   // まとめた手も盤面で選べば指せるので、すべての手を見せたことにする。
   expect(sent[0]!.offered).toBeUndefined();
 });
@@ -2808,12 +2607,10 @@ test("つける先だけが違う手は 1 つにまとめ、載せると先を�
 test("にげる手は、先が 1 匹でも盤面で選んでから指し、やめるか Esc で取り消せる", async ({
   page,
 }) => {
-  const sync = crowdedSync(5) as CrowdedSync & {
-    view: { self: { bench: { inPlayId: string }[] } };
-  };
-  const [bench] = sync.view.self.bench;
-  const retreat = { type: "Retreat", player: 0, to: bench!.inPlayId };
-  sync.legalMoves = [retreat, { type: "EndTurn", player: 0 }];
+  const sync = crowdedSync(5);
+  const bench = fieldNoOf(sync, 0, 1);
+  const retreat: Move = { type: "retreat", to: bench };
+  sync.legalMoves = [retreat, { type: "endTurn" }];
   // 一覧が盤面の下に来る狭い画面にする。一覧の手を押したら、盤面の真ん中の案内が見えるところまで送る。
   await page.setViewportSize({ width: 820, height: 600 });
   const sent = await openWith(page, sync);
@@ -2843,7 +2640,7 @@ test("にげる手は、先が 1 匹でも盤面で選んでから指し、や�
   await expect(prompt).toHaveCount(0);
 
   // にげる先のベンチポケモンを大きく出したなら、先はもう選んであるので、そのまま指す手を出す。
-  await page.click(`#table .pokemon[data-in-play-id="${bench!.inPlayId}"]`);
+  await page.click(`#table .pokemon[data-field-no="${bench}"]`);
   await expect(page.locator("#card-zoom-moves button")).toHaveText(/^にげて、.+ をバトル場に出す$/);
   await page.keyboard.press("Escape");
 
@@ -2861,149 +2658,50 @@ test("にげる手は、先が 1 匹でも盤面で選んでから指し、や�
 test("手札の同じカードを選ぶ答えは 1 つに畳んで見せた手の位置を添え、場の同じカードは畳まずに見分ける", async ({
   page,
 }) => {
-  const sync = crowdedSync(10) as CrowdedSync;
-  const choose = (cards: HeldCard[]): void => {
-    const choiceId = "カードを選ぶ";
-    sync.view.choices = [
-      {
-        choiceId,
-        owner: 0,
-        kind: "card-effect",
-        optional: false,
-        prompt: { kind: "selectCard", candidates: cards.map((card) => card.instanceId) },
-      },
-    ];
-    sync.legalMoves = cards.map((card) => ({
-      type: "AnswerChoice",
-      player: 0,
-      choiceId,
-      answer: { kind: "card", card: card.instanceId },
-    }));
-  };
+  const sync = crowdedSync(10);
+  const choose = (cards: CardView[]): void =>
+    asking(
+      sync,
+      { type: "choose", kind: "card", doneOk: false },
+      cards.map(({ card: id }) => ({ type: "chooseCard", card: id })),
+    );
   const buttons = page.locator("#moves button");
 
   // 手札は 5 種類を 2 枚ずつ持つ。
-  choose(sync.view.self.hand);
+  choose(handOf(sync));
   const sent = await openWith(page, sync);
   await expect(buttons).toHaveCount(5);
   await buttons.last().click();
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]).toMatchObject({ move: sync.legalMoves[4], offered: [0, 1, 2, 3, 4] });
+  expect(sent[0]).toMatchObject({ move: sync.legalMoves![4], offered: [0, 1, 2, 3, 4] });
 
   // バトル場のポケモンには同じエネルギーが 3 枚つく。場のカードは個体ごとの記録を持ちうる。
-  choose(sync.view.self.active.attached);
+  choose(selfOf(sync).field[0]!.attached);
   await openWith(page, sync);
   await expect(buttons).toHaveCount(4);
-  const labels = await buttons.allTextContents();
+  const labels = await buttons.evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("aria-label")),
+  );
   expect(new Set(labels).size).toBe(4);
 });
 
-test("効果の選択では、選んだカードの行き先をボタンに出す", async ({ page }) => {
-  const sync = crowdedSync(10) as CrowdedSync & { answerDestinations: object[] | null };
-  const defIds = [...new Set(sync.view.self.hand.map((card) => card.defId))].slice(0, 2);
-  const buttons = page.locator("#moves button");
-  const pickFromDeck = (): void => {
-    const choiceId = "山札から選ぶ";
-    sync.view.choices = [
-      {
-        choiceId,
-        owner: 0,
-        kind: "card-effect",
-        optional: false,
-        prompt: {
-          kind: "selectFromHiddenZone",
-          zone: { kind: "deck", player: 0 },
-          candidates: defIds,
-        },
-      },
-    ];
-    sync.legalMoves = defIds.map((defId) => ({
-      type: "AnswerChoice",
-      player: 0,
-      choiceId,
-      answer: { kind: "cardDef", defId },
-    }));
-  };
-  const labelsWith = async (destinations: object[] | null): Promise<string[]> => {
-    sync.answerDestinations = destinations;
-    await openWith(page, sync);
-    await expect(buttons).toHaveCount(sync.legalMoves.length);
-    return buttons.allTextContents();
-  };
-
-  // 同じ候補から、あとで行き先を決めるカード、手札に加えるカードを続けて選ぶ。行き先が違えば見出しも違う。
-  pickFromDeck();
-  const plain = await labelsWith(null);
-  const later = await labelsWith(
-    defIds.map(() => ({ to: "later", options: ["attached", "hand"] })),
-  );
-  const toHand = await labelsWith(defIds.map(() => ({ to: "hand", player: 0 })));
-  for (let index = 0; index < defIds.length; index++) {
-    expect(new Set([plain[index], later[index], toHand[index]]).size).toBe(3);
-  }
-
-  // 残りのカードをつけるポケモンを選ぶ。
-  const choiceId = "つける先を選ぶ";
-  const targets = [sync.view.self.active.inPlayId];
-  sync.view.choices = [
-    {
-      choiceId,
-      owner: 0,
-      kind: "card-effect",
-      optional: false,
-      prompt: { kind: "selectInPlay", candidates: targets },
-    },
-  ];
-  sync.legalMoves = targets.map((target) => ({
-    type: "AnswerChoice",
-    player: 0,
-    choiceId,
-    answer: { kind: "inPlay", target },
-  }));
-  const [pokemon] = await labelsWith(null);
-  const [attach] = await labelsWith(
-    targets.map((target) => ({ to: "attached", target, cards: [defIds[1]] })),
-  );
-  expect(attach).not.toBe(pokemon);
-  // 行き先の書けない組み合わせは、元の見出しに戻す。
-  const [unknown] = await labelsWith(targets.map(() => ({ to: "hand", player: 0 })));
-  expect(unknown).toBe(pokemon);
-});
-
-test("山札全体を見て選ぶあいだは、見ている山札を並べ、選べないカードは暗くする", async ({
-  page,
-}) => {
-  const sync = crowdedSync(10) as CrowdedSync & { revealedCards: string[] | null };
-  const defIds = [...new Set(sync.view.self.hand.map((card) => card.defId))];
-  const [a, b, c, d] = defIds as [string, string, string, string];
-  const choiceId = "山札から選ぶ";
-  sync.view.choices = [
-    {
-      choiceId,
-      owner: 0,
-      kind: "card-effect",
-      optional: false,
-      prompt: {
-        kind: "selectFromHiddenZone",
-        zone: { kind: "deck", player: 0 },
-        candidates: [a, b],
-      },
-    },
-  ];
-  sync.legalMoves = [a, b].map((defId) => ({
-    type: "AnswerChoice",
-    player: 0,
-    choiceId,
-    answer: { kind: "cardDef", defId },
-  }));
+test("山札を見て選ぶあいだは、見ている山札を並べ、選べないカードは暗くする", async ({ page }) => {
+  const sync = crowdedSync(10);
+  const [a, b, c, d] = handDefs(sync) as [string, string, string, string];
+  const ask: Ask = { type: "choose", kind: "def", doneOk: true };
+  asking(sync, ask, [
+    { type: "chooseDef", def: a },
+    { type: "chooseDef", def: b },
+  ]);
   const deck = page.locator("#revealed-cards");
   const shown = deck.locator(".choice-card");
 
-  sync.revealedCards = [a, c, a, d, b];
-  sync.view.self.deckCount = sync.revealedCards.length;
+  sync.view.looking = { owner: 0, zone: "deck", ordered: false, defs: [a, c, a, d, b] };
+  selfOf(sync).deck = 5;
   await openWith(page, sync);
   await expect(deck).toBeVisible();
   await expect(deck).toHaveAttribute("data-count", "5");
+  await expect(page.locator("#choice-sheet h3")).toHaveText("山札 5 枚");
   // 同じカードは 1 枚にまとめ、枚数を添える。
   await expect(shown).toHaveCount(4);
   await expect(shown.filter({ has: page.locator(`[data-def-id="${a}"]`) })).toHaveAttribute(
@@ -3019,13 +2717,23 @@ test("山札全体を見て選ぶあいだは、見ている山札を並べ、�
   await expect(page.locator("#moves button")).toHaveCount(2);
   await expect(deck.locator("button.choice-card")).toHaveCount(2);
 
+  // 上から何枚かを見る効果では、見た順のまま並べ、同じカードもまとめない。山札の枚数も添える。
+  sync.view.looking.ordered = true;
+  selfOf(sync).deck = 20;
+  await openWith(page, sync);
+  await expect(page.locator("#choice-sheet h3")).toHaveText("山札 20 枚のうち、見た 5 枚");
+  expect(
+    await shown.locator(".card").evaluateAll((faces) => faces.map((face) => face.dataset.defId)),
+  ).toEqual([a, c, a, d, b]);
+
   // 選べるカードが無くても、無いことを山札で確かめられるよう並べる。
-  sync.legalMoves = [{ type: "AnswerChoice", player: 0, choiceId, answer: { kind: "decline" } }];
+  sync.view.looking.ordered = false;
+  sync.legalMoves = [{ type: "chooseDone" }];
   await openWith(page, sync);
   await expect(shown).toHaveCount(4);
   await expect(page.locator("#moves button")).toHaveCount(1);
 
-  sync.revealedCards = null;
+  sync.view.looking = null;
   await openWith(page, sync);
   await expect(page.locator("#moves button")).toHaveCount(1);
   await expect(deck).toBeHidden();
@@ -3034,24 +2742,11 @@ test("山札全体を見て選ぶあいだは、見ている山札を並べ、�
 test("相手の手札を見て選ぶあいだは、見ている手札を並べ、選べないカードは暗くする", async ({
   page,
 }) => {
-  const sync = crowdedSync(10) as CrowdedSync & { revealedCards: string[] | null };
-  const defIds = [...new Set(sync.view.self.hand.map((card) => card.defId))];
-  const [a, b, c] = defIds as [string, string, string];
-  const choiceId = "相手の手札から選ぶ";
-  sync.view.choices = [
-    {
-      choiceId,
-      owner: 0,
-      kind: "card-effect",
-      optional: false,
-      prompt: { kind: "selectFromHiddenZone", zone: { kind: "hand", player: 1 }, candidates: [a] },
-    },
-  ];
-  sync.legalMoves = [
-    { type: "AnswerChoice", player: 0, choiceId, answer: { kind: "cardDef", defId: a } },
-  ];
-  sync.revealedCards = [a, b, c, b];
-  sync.view.opponent.handCount = sync.revealedCards.length;
+  const sync = crowdedSync(10);
+  const [a, b, c] = handDefs(sync) as [string, string, string];
+  asking(sync, { type: "choose", kind: "def", doneOk: false }, [{ type: "chooseDef", def: a }]);
+  sync.view.looking = { owner: 1, zone: "hand", ordered: false, defs: [a, b, c, b] };
+  sync.view.players[1].handCount = 4;
   await openWith(page, sync);
 
   const hand = page.locator("#revealed-cards");
@@ -3064,51 +2759,26 @@ test("相手の手札を見て選ぶあいだは、見ている手札を並べ�
 test("効果でカードを選ぶあいだは、候補を盤面の上に大きく並べ、押したカードを選ぶ。隠して盤面も見られる", async ({
   page,
 }) => {
-  const sync = crowdedSync(10) as CrowdedSync;
-  const { hand } = sync.view.self;
-  const source = hand.find((card) => card.defId !== hand[0]!.defId)!;
-  const candidates = [hand[0]!, hand[2]!].map((card) => card.instanceId);
-  const choiceId = "手札から選ぶ";
-  sync.view.choices = [
-    {
-      choiceId,
-      owner: 0,
-      kind: "card-effect",
-      optional: true,
-      prompt: { kind: "selectCard", candidates },
-      context: {
-        source: { defId: source.defId, label: "効果の元", instanceId: null },
-        sourceRole: "trainer",
-        step: null,
-        min: 2,
-        max: 2,
-        remaining: 2,
-        picked: [],
-        destination: "discard",
-        revealsResult: true,
-        window: null,
-      },
-    },
-  ];
-  sync.legalMoves = [
-    ...candidates.map((card) => ({
-      type: "AnswerChoice",
-      player: 0,
-      choiceId,
-      answer: { kind: "card", card },
-    })),
-    { type: "AnswerChoice", player: 0, choiceId, answer: { kind: "decline" } },
-  ];
+  const sync = crowdedSync(10);
+  const hand = handOf(sync);
+  const source = hand.find(({ def }) => def !== hand[0]!.def)!;
+  // 使っている途中のトレーナーズが、効果の元になる。
+  selfOf(sync).using = [cardOf(900, source.def)];
+  asking(sync, { type: "choose", kind: "card", doneOk: true }, [
+    { type: "chooseCard", card: hand[0]!.card },
+    { type: "chooseCard", card: hand[2]!.card },
+    { type: "chooseDone" },
+  ]);
   const sent = await openWith(page, sync);
   const sheet = page.locator("#choice-sheet");
   await expect(sheet).toBeVisible();
-  await expect(sheet.locator(`.choice-head .card[data-def-id="${source.defId}"]`)).toBeVisible();
+  await expect(sheet.locator(`.choice-head .card[data-def-id="${source.def}"]`)).toBeVisible();
   // 手のボタンは選ぶ画面にだけ並べる。
   await expect(page.locator("#moves")).toHaveCount(1);
   await expect(sheet.locator("#moves button")).toHaveCount(3);
   const tiles = sheet.locator("button.choice-card");
   await expect(tiles).toHaveCount(2);
-  await expect(tiles.nth(1).locator(".card")).toHaveAttribute("data-def-id", hand[2]!.defId);
+  await expect(tiles.nth(1).locator(".card")).toHaveAttribute("data-def-id", hand[2]!.def);
 
   // 畳んでも、選ぶのをやめるボタンは残す。
   await page.click("#choice-fold");
@@ -3117,156 +2787,86 @@ test("効果でカードを選ぶあいだは、候補を盤面の上に大き�
   await page.click("#choice-fold");
   await tiles.nth(1).click();
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]!.move).toEqual(sync.legalMoves[1]);
+  expect(sent[0]!.move).toEqual(sync.legalMoves![1]);
 });
 
 test("効果で選べるカードが 1 枚も無く、やめるしかないときも、選ぶ画面で無いことを見せる", async ({
   page,
 }) => {
-  const sync = crowdedSync(10) as CrowdedSync;
-  const choiceId = "2 枚目を選ぶ";
-  sync.view.choices = [
-    {
-      choiceId,
-      owner: 0,
-      kind: "card-effect",
-      optional: true,
-      prompt: { kind: "selectCard", candidates: [] },
-      context: {
-        source: { defId: sync.view.self.hand[0]!.defId, label: "効果の元", instanceId: null },
-        sourceRole: "trainer",
-        step: null,
-        min: null,
-        max: null,
-        remaining: null,
-        picked: null,
-        destination: null,
-        revealsResult: null,
-        window: null,
-      },
-    },
-  ];
-  sync.legalMoves = [{ type: "AnswerChoice", player: 0, choiceId, answer: { kind: "decline" } }];
+  const sync = crowdedSync(10);
+  asking(sync, { type: "choose", kind: "card", doneOk: true }, [{ type: "chooseDone" }]);
   const sent = await openWith(page, sync);
   const sheet = page.locator("#choice-sheet");
   await expect(sheet.locator(".choice-empty")).toBeVisible();
   await expect(page.locator("#moves button")).toHaveCount(1);
   await sheet.locator("#moves button").click();
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]!.move).toEqual(sync.legalMoves[0]);
+  expect(sent[0]!.move).toEqual({ type: "chooseDone" });
 });
 
 test("カードを選ばない選択も、盤面の上の選ぶ画面に答えのボタンだけを出す", async ({ page }) => {
-  const sync = crowdedSync(10) as CrowdedSync;
-  const choiceId = "使うか";
-  sync.view.choices = [
-    {
-      choiceId,
-      owner: 0,
-      kind: "card-effect",
-      optional: true,
-      prompt: { kind: "confirm", count: 1 },
-      context: {
-        source: { defId: sync.view.self.hand[0]!.defId, label: "効果の元", instanceId: null },
-        sourceRole: "trainer",
-        step: null,
-        min: null,
-        max: null,
-        remaining: null,
-        picked: null,
-        destination: null,
-        revealsResult: null,
-        window: null,
-      },
-    },
-  ];
-  sync.legalMoves = ["accept", "decline"].map((kind) => ({
-    type: "AnswerChoice",
-    player: 0,
-    choiceId,
-    answer: { kind },
-  }));
+  const sync = crowdedSync(10);
+  asking(sync, { type: "confirm" }, [
+    { type: "confirm", yes: true },
+    { type: "confirm", yes: false },
+  ]);
   const sent = await openWith(page, sync);
   const sheet = page.locator("#choice-sheet");
   await expect(sheet.locator("#moves button")).toHaveCount(2);
   await expect(sheet.locator(".choice-card, .choice-empty")).toHaveCount(0);
   await sheet.locator("#moves button").first().click();
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]!.move).toEqual(sync.legalMoves[0]);
+  expect(sent[0]!.move).toEqual({ type: "confirm", yes: true });
 });
 
 for (const [title, picked, cut, answers] of [
-  ["2 個を押すと、その数になるまで続けて答える", 2, null, ["1 個 accept", "2 個 decline"]],
-  ["3 個を押すと、その数になるまで続けて答える", 3, null, ["1 個 accept", "2 個 accept"]],
-  ["答えの途中で選択が無くなったら、続きを答えない", 3, "gap", ["1 個 accept", "EndTurn"]],
-  ["答えの途中で別の効果の選択に替わったら、続きを答えない", 3, "other", ["1 個 accept"]],
+  ["2 個を押すと、その数になるまで続けて答える", 2, null, ["1 個 はい", "2 個 いいえ"]],
+  ["3 個を押すと、その数になるまで続けて答える", 3, null, ["1 個 はい", "2 個 はい"]],
+  ["答えの途中で選択が無くなったら、続きを答えない", 3, "gap", ["1 個 はい", "endTurn"]],
+  ["答えの途中で別の個数の選択に替わったら、続きを答えない", 3, "other", ["1 個 はい"]],
 ] as const) {
   test(`個数を選ぶ選択は、選べる数を並べ、${title}`, async ({ page }) => {
-    const sync = crowdedSync(10) as CrowdedSync & {
-      view: { opponent: { active: { inPlayId: string } } };
-    };
-    const { self, opponent } = sync.view;
-    // エンジンは 1 個目を選んだことにして、2 個目から「もう 1 個選ぶか」を確かめる。
-    const asking = (chosen: number, step = "数を選ぶ") => ({
-      choices: [
-        {
-          choiceId: `${chosen} 個`,
-          owner: 0,
-          kind: "card-effect",
-          optional: true,
-          prompt: { kind: "confirm", count: 1 },
-          context: {
-            source: { defId: self.hand[0]!.defId, label: "効果の元", instanceId: null },
-            sourceRole: "ability",
-            step,
-            min: 1,
-            max: 3,
-            remaining: 3 - chosen,
-            picked: null,
-            pickedInPlay: [
-              { target: self.active.inPlayId, role: "from", count: 1 },
-              { target: opponent.active.inPlayId, role: "to", count: 1 },
-            ],
-            destination: null,
-            revealsResult: null,
-            window: null,
-          },
-        },
-      ],
-      legalMoves: ["accept", "decline"].map((kind) => ({
-        type: "AnswerChoice",
-        player: 0,
-        choiceId: `${chosen} 個`,
-        answer: { kind },
-      })),
+    const sync = crowdedSync(10);
+    selfOf(sync).field[0]!.countersFrom = true;
+    // 1 個選んだところから、「もう 1 個選ぶか」を確かめていく。
+    const counting = (chosen: number) => ({
+      pending: [{ player: 0 as const, ask: { type: "amount" as const, chosen, max: 3 } }],
+      legalMoves: [
+        { type: "confirm", yes: true },
+        { type: "confirm", yes: false },
+      ] satisfies Move[],
     });
     let chosen = 1;
     let version = 1;
-    Object.assign(sync.view, { choices: asking(chosen).choices });
-    sync.legalMoves = asking(chosen).legalMoves;
-    const delta = (next: { choices: object[]; legalMoves: object[] }) => ({
-      ...sync,
-      t: "delta",
-      stateVersion: ++version,
-      events: [],
-      view: { ...sync.view, choices: next.choices },
-      legalMoves: next.legalMoves,
-    });
+    /** 手を受けたときの、選んであった数。 */
+    const askedAt: number[] = [];
+    asking(sync, counting(chosen).pending[0]!.ask, counting(chosen).legalMoves);
+    const delta = (next: { pending: SyncMessage["view"]["pending"]; legalMoves: Move[] }) =>
+      ({
+        t: "delta",
+        stateVersion: ++version,
+        events: [],
+        view: { ...sync.view, pending: next.pending },
+        legalMoves: next.legalMoves,
+      }) satisfies ServerMessage;
     const sent = await openWith(page, sync, (move) => {
-      const kind = (move as { answer?: { kind: string } }).answer?.kind;
+      askedAt.push(chosen);
       chosen += 1;
       // 選び終えたら、続けて別の効果が同じ形の選択を積んだことにする。
-      if (kind === "decline" || chosen === 3) chosen = 1;
-      if (cut === null || version > 1) return delta(asking(chosen));
-      if (cut === "other") return delta(asking((chosen = 1), "別の効果"));
-      // 選択の無い局面を挟む。次に手を指したら、同じ効果がまた選択を積んだことにする。
+      if ((move.type === "confirm" && !move.yes) || chosen === 3) chosen = 1;
+      if (cut === null || version > 1) return delta(counting(chosen));
+      if (cut === "other") return delta(counting((chosen = 1)));
+      // 選択の無い局面を挟む。次に手を指したら、またはじめから個数を選ぶことにする。
       chosen = 0;
-      return delta({ choices: [], legalMoves: [{ type: "EndTurn", player: 0 }] });
+      return delta({
+        pending: [{ player: 0, ask: { type: "main" } }],
+        legalMoves: [{ type: "endTurn" }],
+      });
     });
     const sheet = page.locator("#choice-sheet");
     await expect(sheet.locator("#moves button")).toHaveCount(3);
-    // のせ替えの元と先は、数を選ぶあいだ囲んでおく。
-    await expect(page.locator("#table .pokemon.aimed")).toHaveCount(2);
+    // のせ替えの元は、数を選ぶあいだ囲んでおく。
+    await expect(page.locator("#table .pokemon.aimed")).toHaveCount(1);
     await sheet
       .locator("#moves button")
       .nth(picked - 1)
@@ -3279,66 +2879,57 @@ for (const [title, picked, cut, answers] of [
     await sheet.locator("#moves button").first().click();
     await arrived(answers.length + 2);
     expect(
-      sent.map(({ move }) => {
-        const { type, choiceId, answer } = move as {
-          type: string;
-          choiceId?: string;
-          answer?: { kind: string };
-        };
-        return answer === undefined ? type : `${choiceId} ${answer.kind}`;
-      }),
-    ).toEqual([...answers, "1 個 decline"]);
+      sent.map(({ move }, index) =>
+        move.type === "confirm"
+          ? `${askedAt[index]} 個 ${move.yes ? "はい" : "いいえ"}`
+          : move.type,
+      ),
+    ).toEqual([...answers, "1 個 いいえ"]);
   });
 }
 
 test("盤面のカードやポケモンを右クリックすると、そこでできる手をその場に出して選べる", async ({
   page,
 }) => {
-  const sync = crowdedSync(10) as CrowdedSync & {
-    view: {
-      self: { active: { inPlayId: string }; bench: { inPlayId: string }[] };
-      opponent: { active: { inPlayId: string } };
-    };
-  };
-  const { hand, active, bench } = sync.view.self;
-  const item = hand[4]!;
-  const ability = { type: "UseAbility", player: 0, source: bench[1]!.inPlayId, abilityIndex: 0 };
-  const play = { type: "PlayTrainer", player: 0, cardInstanceId: item.instanceId };
-  sync.legalMoves = [play, ability, ...sync.legalMoves];
+  const sync = crowdedSync(10);
+  const item = handOf(sync)[4]!;
+  const benched = fieldNoOf(sync, 0, 2);
+  const ability: Move = { type: "useAbility", fieldNo: benched, index: 0 };
+  const play: Move = { type: "playTrainer", card: item.card, target: null };
+  sync.legalMoves = [play, ability, ...sync.legalMoves!];
   const sent = await openWith(page, sync);
   const menu = page.locator("#move-menu");
   const items = menu.getByRole("menuitem");
-  const pokemon = (inPlayId: string) => page.locator(`[data-in-play-id="${inPlayId}"]`);
+  const pokemonAt = (fieldNo: number) => page.locator(`[data-field-no="${fieldNo}"]`);
 
   // 特性を使えるポケモンには印を付ける。
   await expect(page.locator(".marks .ability")).toHaveCount(1);
-  await expect(pokemon(bench[1]!.inPlayId).locator(".marks .ability")).toHaveCount(1);
+  await expect(pokemonAt(benched).locator(".marks .ability")).toHaveCount(1);
 
   // ポケモンには、その特性と、そのポケモンにつける手を出す。
-  await pokemon(bench[1]!.inPlayId).click({ button: "right" });
+  await pokemonAt(benched).click({ button: "right" });
   await expect(items).toHaveCount(3);
   await expect(items.first()).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
 
   // バトル場のポケモンにはワザも出す。外を押すと閉じる。
-  await pokemon(active.inPlayId).click({ button: "right" });
+  await pokemonAt(fieldNoOf(sync, 0, 0)).click({ button: "right" });
   await expect(items).toHaveCount(3);
   await page.locator("#turn").click();
   await expect(menu).toBeHidden();
 
   // 指せる手の無いカードでは開かない。
-  await pokemon(sync.view.opponent.active.inPlayId).click({ button: "right" });
+  await pokemonAt(fieldNoOf(sync, 1, 0)).click({ button: "right" });
   await expect(menu).toBeHidden();
 
   // キーボードでもメニューのキーで開け、Esc で閉じるとカードへフォーカスを戻す。
-  const benched = pokemon(bench[1]!.inPlayId);
-  await benched.focus();
+  await pokemonAt(benched).focus();
   await page.keyboard.press("Shift+F10");
   await expect(items).toHaveCount(3);
   await expect(items.first()).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(benched).toBeFocused();
+  await expect(pokemonAt(benched)).toBeFocused();
   // Tab でメニューの外へ出たら閉じる。
   await page.keyboard.press("Shift+F10");
   await expect(items.first()).toBeFocused();
@@ -3346,8 +2937,8 @@ test("盤面のカードやポケモンを右クリックすると、そこで�
   await expect(menu).toBeHidden();
 
   // 手が 1 つだけのカードは、メニューを出さずにすぐ使う。
-  const card = page.locator(`#self [data-zone="hand"] .card[data-def-id="${item.defId}"]`).first();
-  await card.click({ button: "right" });
+  const held = page.locator(`#self [data-zone="hand"] .card[data-def-id="${item.def}"]`).first();
+  await held.click({ button: "right" });
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]!.move).toEqual(play);
   await expect(menu).toBeHidden();
@@ -3356,24 +2947,24 @@ test("盤面のカードやポケモンを右クリックすると、そこで�
 test("場のポケモンと、キーボードで開いたときは、手が 1 つだけでもメニューを出す", async ({
   page,
 }) => {
-  const sync = crowdedSync(10) as CrowdedSync & {
-    view: { self: { bench: { inPlayId: string }[] } };
-  };
-  const item = sync.view.self.hand[4]!;
-  const source = sync.view.self.bench[1]!.inPlayId;
-  const play = { type: "PlayTrainer", player: 0, cardInstanceId: item.instanceId };
-  const ability = { type: "UseAbility", player: 0, source, abilityIndex: 0 };
-  sync.legalMoves = [play, ability, { type: "EndTurn", player: 0 }];
+  const sync = crowdedSync(10);
+  const item = handOf(sync)[4]!;
+  const source = fieldNoOf(sync, 0, 2);
+  sync.legalMoves = [
+    { type: "playTrainer", card: item.card, target: null },
+    { type: "useAbility", fieldNo: source, index: 0 },
+    { type: "endTurn" },
+  ];
   const sent = await openWith(page, sync);
   const menu = page.locator("#move-menu");
   const items = menu.getByRole("menuitem");
 
-  await page.locator(`[data-in-play-id="${source}"]`).click({ button: "right" });
+  await page.locator(`[data-field-no="${source}"]`).click({ button: "right" });
   await expect(items).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
 
-  await page.locator(`#self [data-zone="hand"] .card[data-def-id="${item.defId}"]`).first().focus();
+  await page.locator(`#self [data-zone="hand"] .card[data-def-id="${item.def}"]`).first().focus();
   await page.keyboard.press("Shift+F10");
   await expect(items).toHaveCount(1);
   expect(sent).toHaveLength(0);
@@ -3382,10 +2973,10 @@ test("場のポケモンと、キーボードで開いたときは、手が 1 �
 test("設定で切れば、手が 1 つだけのカードでも右クリックでメニューを出し、押してから使う", async ({
   page,
 }) => {
-  const sync = crowdedSync(10) as CrowdedSync;
-  const item = sync.view.self.hand[4]!;
-  const play = { type: "PlayTrainer", player: 0, cardInstanceId: item.instanceId };
-  sync.legalMoves = [play, ...sync.legalMoves];
+  const sync = crowdedSync(10);
+  const item = handOf(sync)[4]!;
+  const play: Move = { type: "playTrainer", card: item.card, target: null };
+  sync.legalMoves = [play, ...sync.legalMoves!];
   const sent = await openWith(page, sync);
   await page.click("#settings-button");
   await page.uncheck("#direct-play-toggle");
@@ -3393,7 +2984,7 @@ test("設定で切れば、手が 1 つだけのカードでも右クリック�
   expect(await page.evaluate(() => localStorage.getItem("poke-direct-play"))).toBe("off");
 
   await page
-    .locator(`#self [data-zone="hand"] .card[data-def-id="${item.defId}"]`)
+    .locator(`#self [data-zone="hand"] .card[data-def-id="${item.def}"]`)
     .first()
     .click({ button: "right" });
   const items = page.locator("#move-menu").getByRole("menuitem");
@@ -3407,118 +2998,91 @@ test("設定で切れば、手が 1 つだけのカードでも右クリック�
 test("効果でポケモンを選ぶあいだは、盤面の候補を押すと選び、ほかのポケモンは押すと大きく出す", async ({
   page,
 }) => {
-  const sync = crowdedSync(5) as CrowdedSync & {
-    view: { opponent: { bench: { inPlayId: string }[] } };
-  };
-  const [first, second, third] = sync.view.opponent.bench.map(({ inPlayId }) => inPlayId);
-  const choiceId = "ポケモンを選ぶ";
-  sync.view.choices = [
-    {
-      choiceId,
-      owner: 0,
-      kind: "card-effect",
-      optional: false,
-      prompt: { kind: "selectInPlay", candidates: [first, second] },
-    },
+  const sync = crowdedSync(5);
+  const [first, second, third] = [1, 2, 3].map((slot) => fieldNoOf(sync, 1, slot)) as [
+    number,
+    number,
+    number,
   ];
-  sync.legalMoves = [first, second].map((target) => ({
-    type: "AnswerChoice",
-    player: 0,
-    choiceId,
-    answer: { kind: "inPlay", target },
-  }));
+  asking(sync, { type: "choose", kind: "pokemon", doneOk: false }, [
+    { type: "choosePokemon", fieldNo: first },
+    { type: "choosePokemon", fieldNo: second },
+  ]);
   const sent = await openWith(page, sync);
-  const pokemon = (id: string | undefined) => page.locator(`#opponent [data-in-play-id="${id}"]`);
+  const pokemonAt = (fieldNo: number) => page.locator(`#opponent [data-field-no="${fieldNo}"]`);
   await expect(page.locator("#table .pokemon[data-choosable]")).toHaveCount(2);
   await expect(page.locator("#choice-sheet")).toHaveCount(0);
   // いま選ぶものなので、答えの一覧は畳まない。
   await expect(page.locator("#all-moves")).toHaveCount(0);
   await expect(page.locator("#moves button").first()).toBeVisible();
 
-  await pokemon(third).click();
+  await pokemonAt(third).click();
   await expect(page.locator("#card-zoom")).toBeVisible();
   await page.click("#card-zoom-close");
   expect(sent).toHaveLength(0);
 
-  await pokemon(second).click();
+  await pokemonAt(second).click();
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]!.move).toEqual(sync.legalMoves[1]);
+  expect(sent[0]!.move).toEqual(sync.legalMoves![1]);
   await expect(page.locator("#card-zoom")).toBeHidden();
 
   // キーボードでも、押したときと同じく選ぶ。
   const typed = await openWith(page, sync);
-  await pokemon(first).focus();
+  await pokemonAt(first).focus();
   await page.keyboard.press("Enter");
   await expect.poll(() => typed.length).toBe(1);
-  expect(typed[0]!.move).toEqual(sync.legalMoves[0]);
+  expect(typed[0]!.move).toEqual(sync.legalMoves![0]);
   await expect(page.locator("#card-zoom")).toBeHidden();
 });
 
-test("山札の上へ順に置く選択では、何枚目に置くかを案内とボタンに出す", async ({ page }) => {
-  const sync = crowdedSync(10) as CrowdedSync & { deckPlacement: object | null };
-  const choiceId = "山札の上に置く";
-  const defIds = [...new Set(sync.view.self.hand.map((card) => card.defId))];
-  sync.view.choices = [
-    {
-      choiceId,
-      owner: 0,
-      kind: "card-effect",
-      optional: false,
-      prompt: {
-        kind: "selectFromHiddenZone",
-        zone: { kind: "deck", player: 0 },
-        candidates: defIds,
-      },
-    },
-  ];
-  sync.legalMoves = defIds.map((defId) => ({
-    type: "AnswerChoice",
-    player: 0,
-    choiceId,
-    answer: { kind: "cardDef", defId },
-  }));
-  const prompt = page.locator("#move-prompt");
-  const buttons = page.locator("#moves button");
+test("対戦準備では、手札のたねポケモンを出す手と出し終える手を畳まずに並べ、案内を出す", async ({
+  page,
+}) => {
+  const sync = crowdedSync(5);
+  const [basic] = handOf(sync);
+  selfOf(sync).field = [];
+  sync.view.players[1].field = [];
+  sync.view.setup = true;
+  asking(sync, { type: "place" }, [
+    { type: "setupPlace", card: basic!.card, slot: 0 },
+    { type: "setupDone" },
+  ]);
+  const sent = await openWith(page, sync);
+  await expect(page.locator("#all-moves, #choice-sheet")).toHaveCount(0);
+  await expect(page.locator("#move-prompt")).toBeVisible();
+  await expect(page.locator("#moves button")).toHaveCount(2);
+  await page.locator("#moves button").last().click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]!.move).toEqual({ type: "setupDone" });
+});
 
-  // 何枚目かが届かないふつうの選択では、案内を出さない。
-  sync.deckPlacement = null;
+test("対戦準備を出し終えて相手を待つあいだは、相手の番とは出さず、準備を待っていると出す", async ({
+  page,
+}) => {
+  const sync = crowdedSync(5);
+  sync.view.setup = true;
+  sync.view.pending = [];
+  sync.legalMoves = null;
   await openWith(page, sync);
-  await expect(buttons).toHaveCount(defIds.length);
-  await expect(prompt).toBeHidden();
-  const plain = await buttons.allTextContents();
-
-  sync.deckPlacement = { edge: "top", nth: 1, above: [] };
-  await openWith(page, sync);
-  await expect(prompt).toBeVisible();
-  const first = await buttons.allTextContents();
-
-  sync.deckPlacement = { edge: "top", nth: 2, above: [defIds[0]] };
-  await openWith(page, sync);
-  await expect(prompt).toBeVisible();
-  const second = await buttons.allTextContents();
-
-  // 1 枚目と 2 枚目で見出しが変わり、どちらもふつうの選択の見出しと違う。
-  for (let index = 0; index < defIds.length; index++) {
-    expect(new Set([plain[index], first[index], second[index]]).size).toBe(3);
-  }
+  await expect(page.locator("#move-prompt")).toBeVisible();
+  await expect(page.locator("#moves .waiting")).toHaveCount(0);
 });
 
 test("2 枚 1 組のスタジアムは、左右それぞれの半分の画像を出す", async ({ page }) => {
-  const defs = loadGeneratedCards();
-  const left = defs.find((def) => def.kind === "trainer" && def.stadiumHalf === "left")!;
-  const right = defs.find(
-    (def) => def.kind === "trainer" && def.stadiumHalf === "right" && def.name === left.name,
-  )!;
-  const sync = crowdedSync(5) as CrowdedSync & { view: { stadium: object } };
-  sync.legalMoves = [{ type: "EndTurn", player: 0 }];
-  sync.view.self.hand = [
-    { instanceId: "手札の左", defId: left.defId },
-    { instanceId: "手札の右", defId: right.defId },
-  ];
-  sync.view.stadium = {
-    right: { instanceId: "場の右", defId: right.defId },
-    left: { instanceId: "場の左", defId: left.defId },
-  };
+  const { cards } = catalog();
+  // エンジンの half は左右を言わないので、番号で見分ける。左の半分のほうが番号が若い。
+  const name = cards.find((def) => def.half !== null)!.name;
+  const halves = cards
+    .filter((def) => def.half !== null && def.name === name)
+    .sort((a, b) => a.prints[0]!.number!.localeCompare(b.prints[0]!.number!));
+  const left = halves[0]!;
+  const right = halves[1]!;
+  const sync = crowdedSync(5);
+  sync.legalMoves = [{ type: "endTurn" }];
+  selfOf(sync).hand = [cardOf(901, left.defId), cardOf(902, right.defId)];
+  // 右の半分から出しても、左の半分を左に並べる。
+  sync.view.stadium = cardOf(903, right.defId);
+  sync.view.stadiumHalf = cardOf(904, left.defId);
   // 公式の画像は 2 枚を横に並べた見開きの 1 枚で、左右の半分が同じ cardID を指す。
   // どちらの半分を切り出したかを色で見分けられるよう、左右を別の色で塗った見開きを返す。
   const spread =
@@ -3559,12 +3123,12 @@ test("2 枚 1 組のスタジアムは、左右それぞれの半分の画像を
       });
     }, shot);
   };
-  const hand = page.locator('#self [data-zone="hand"]');
   const field = page.locator('#stadium [data-zone="stadium"] .card');
   await expect(field).toHaveCount(2);
   // 中央を切り出すと、どのカードも 1/4 の点が左の半分、3/4 の点が右の半分の色になる。
-  expect(await colors(hand.locator(`.card[data-def-id="${left.defId}"]`))).toEqual(["左", "左"]);
-  expect(await colors(hand.locator(`.card[data-def-id="${right.defId}"]`))).toEqual(["右", "右"]);
+  const held = page.locator('#self [data-zone="hand"]');
+  expect(await colors(held.locator(`.card[data-def-id="${left.defId}"]`))).toEqual(["左", "左"]);
+  expect(await colors(held.locator(`.card[data-def-id="${right.defId}"]`))).toEqual(["右", "右"]);
   expect(await colors(field.nth(0))).toEqual(["左", "左"]);
   expect(await colors(field.nth(1))).toEqual(["右", "右"]);
 });

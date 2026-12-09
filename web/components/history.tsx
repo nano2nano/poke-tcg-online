@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { MatchSummary } from "../../src/archive.js";
 import type { ReplayFrame } from "../../src/history.js";
 import { accountQuery, postAsPlayer } from "../lib/account.js";
 import { messageOf } from "../lib/api.js";
 import { useCardData } from "../lib/cards.js";
-import { describeSummary, readerView } from "../lib/describe.js";
+import { describeSummary, opponentOf, readerView } from "../lib/describe.js";
 import { replayStatusText } from "../lib/describe-move.js";
 import {
   clampPly,
@@ -212,7 +212,12 @@ function Replay({
   };
 
   const { frame, seat } = state;
-  const board = frame === null ? null : readerView(frame.views, seat);
+  // 盤面は、描いた局面が別の値になったら動かすカードを決め直す。同じ局面で値を作り直さない。
+  const board = useMemo(
+    () => (frame === null ? null : readerView(frame.views, seat)),
+    [frame, seat],
+  );
+  const opponent = opponentOf(seat);
   // 最初の局面が描けるまでは辿らせない。先に押したものが追い越すと、開けたかどうかが決まらない。
   const waiting = frame === null;
   return (
@@ -243,23 +248,24 @@ function Replay({
       </p>
       <Board
         name="replay"
-        near={board?.self ?? null}
-        far={board?.opponent ?? null}
-        stadium={board?.stadium ?? null}
+        view={board}
+        near={seat}
+        // 戻ったときや何手も飛んだときは、届いたイベントが前に描いた局面からの続きではない。
+        {...(state.stepped && frame !== null ? { events: frame.events[seat] } : {})}
       >
         <div className="board-side">
           <h2>相手</h2>
           <div id="replay-opponent">
-            {board !== null && <SideBoard side={board.opponent} mirrored />}
+            {board !== null && <SideBoard side={board.players[opponent]} mirrored />}
           </div>
         </div>
         <div id="replay-stadium" className="board-center">
-          {board !== null && <Stadium stadium={board.stadium} />}
+          {board !== null && <Stadium stadium={board.stadium} half={board.stadiumHalf} />}
         </div>
         <div className="board-side">
           <h2>自分</h2>
           <div id="replay-self">
-            {board !== null && <SideBoard side={board.self} mirrored={false} />}
+            {board !== null && <SideBoard side={board.players[seat]} mirrored={false} />}
           </div>
         </div>
       </Board>

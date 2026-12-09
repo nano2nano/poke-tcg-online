@@ -359,10 +359,6 @@ details > summary {
 .move-prompt {
   margin: 0 0 6px;
 }
-.setup h3 {
-  font-size: 0.9rem;
-  margin: 8px 0 4px;
-}
 /* 効果の選択は盤面の上に重ねて出す。狭い画面では下の端に出す。 */
 .choice-sheet {
   position: fixed;
@@ -431,13 +427,6 @@ button.choice-card:focus-visible {
   .choice-cards {
     --w: 64px;
   }
-}
-.setup > button {
-  margin-top: 10px;
-}
-button[aria-pressed="true"] {
-  outline: 2px solid #2b6cb0;
-  background: #dbe8f6;
 }
 .mulligans {
   margin: 8px 0;
@@ -990,11 +979,11 @@ button[data-kind="attack"] {
  * 中央を切り出すと左右が同じ絵になるので、それぞれの半分を切り出す。見開きはカード 2 枚ぶんの縦横比なので、
  * 高さを合わせて端に寄せると半分がちょうど収まる。
  */
-.card[data-half="left"] img {
-  object-position: left;
-}
-.card[data-half="right"] img {
+.card[data-half="first"] img {
   object-position: right;
+}
+.card[data-half="second"] img {
+  object-position: left;
 }
 /* 画像の無いときだけ、タイプの色を上の縁に出す。 */
 .card[data-kind="pokemon"]:not(:has(img)) {

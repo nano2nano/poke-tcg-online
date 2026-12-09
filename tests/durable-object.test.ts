@@ -9,13 +9,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { DurableObjectState } from "@cloudflare/workers-types/index.ts";
 import { concede } from "../src/match.js";
 import { Server, type Env } from "../src/worker.js";
-import { ensureCards, legalDecks, startTossed } from "./helpers.js";
+import { legalDecks, startTossed } from "./helpers.js";
 import { startStorage } from "./worker.js";
 
 let storage: Awaited<ReturnType<typeof startStorage>>;
 
 beforeAll(async () => {
-  ensureCards();
   storage = await startStorage();
 });
 

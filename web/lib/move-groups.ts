@@ -5,13 +5,13 @@
  * 何も送らないので、やめても手を指したことにはならない。
  */
 
-import type { Move } from "../../src/engine.js";
+import type { FieldNo, Move } from "../../src/engine.js";
 import { handCardName, type MoveContext } from "./describe-move.js";
 
-/** 盤面のポケモンを押して先を選ぶ手。押したポケモン（`inPlayId`）で指す手を引く。 */
+/** 盤面のポケモンを押して先を選ぶ手。押したポケモンの場の番号で指す手を引く。 */
 export interface TargetPick {
   prompt: string;
-  moves: ReadonlyMap<string, Move>;
+  moves: ReadonlyMap<FieldNo, Move>;
 }
 
 export type MoveKind = "play" | "attach" | "ability" | "other" | "retreat" | "attack";
@@ -40,22 +40,27 @@ export interface MoveGroup<T> {
   entries: MoveEntry<T>[];
 }
 
+/** どうぐは、つける先のあるトレーナーズとして並ぶ。 */
+function attaches(move: Move): move is Extract<Move, { target: FieldNo }> {
+  return (
+    move.type === "attachEnergy" ||
+    move.type === "evolve" ||
+    (move.type === "playTrainer" && move.target !== null)
+  );
+}
+
 function kindOf(move: Move): MoveKind {
+  if (attaches(move)) return "attach";
   switch (move.type) {
-    case "PlayBasic":
-    case "PlayTrainer":
-    case "PlayStadiumPair":
+    case "playBasic":
+    case "playTrainer":
       return "play";
-    case "AttachEnergy":
-    case "AttachTool":
-    case "Evolve":
-      return "attach";
-    case "UseAbility":
-    case "UseHandAbility":
+    case "useAbility":
+    case "useHandAbility":
       return "ability";
-    case "Retreat":
+    case "retreat":
       return "retreat";
-    case "Attack":
+    case "attack":
       return "attack";
     default:
       return "other";
@@ -64,36 +69,28 @@ function kindOf(move: Move): MoveKind {
 
 /** 先のポケモンだけが違う手をまとめたときのキー。まとめない手は null。 */
 export function pickKey(move: Move): string | null {
-  switch (move.type) {
-    case "Retreat":
-      return "pick retreat";
-    case "AttachEnergy":
-    case "AttachTool":
-    case "Evolve":
-      return `pick ${move.type} ${move.cardInstanceId}`;
-    default:
-      return null;
-  }
+  if (move.type === "retreat") return "pick retreat";
+  return attaches(move) ? `pick ${move.type} ${move.card}` : null;
 }
 
-function targetOf(move: Move): string {
-  if (move.type === "Retreat") return move.to;
-  return (move as Extract<Move, { target: string }>).target;
+function targetOf(move: Move): FieldNo | null {
+  if (move.type === "retreat") return move.to;
+  return attaches(move) ? move.target : null;
 }
 
 function pickText(move: Move, context: MoveContext): { label: string; prompt: string } {
-  const card = "cardInstanceId" in move ? handCardName(move.cardInstanceId, context) : "";
+  const card = "card" in move ? handCardName(move.card, context) : "";
   switch (move.type) {
-    case "Retreat":
+    case "retreat":
       return { label: "にげる", prompt: "にげて、バトル場に出すポケモンを選んでください" };
-    case "Evolve":
+    case "evolve":
       return {
         label: `${card} に進化させる`,
         prompt: `${card} に進化させるポケモンを選んでください`,
       };
     default:
       return {
-        label: `手札の ${card} をつける${move.type === "AttachEnergy" ? "（手張り）" : ""}`,
+        label: `手札の ${card} をつける${move.type === "attachEnergy" ? "（手張り）" : ""}`,
         prompt: `${card} をつけるポケモンを選んでください`,
       };
   }
@@ -108,7 +105,7 @@ function pickText(move: Move, context: MoveContext): { label: string; prompt: st
 export function groupMoves<T extends { move: Move; key: string; label: string }>(
   buttons: readonly T[],
   context: MoveContext,
-  chosen: string | null = null,
+  chosen: FieldNo | null = null,
 ): MoveGroup<T>[] {
   const bundles = new Map<string, T[]>();
   for (const button of buttons) {
@@ -125,14 +122,14 @@ export function groupMoves<T extends { move: Move; key: string; label: string }>
     const { entries } = groups.find(({ kind }) => kind === kindOf(move))!;
     const key = pickKey(move);
     const bundle = key === null ? [button] : bundles.get(key)!;
-    const picked = move.type !== "Retreat" || targetOf(move) === chosen;
+    const picked = move.type !== "retreat" || targetOf(move) === chosen;
     if (key === null || (bundle.length === 1 && picked)) {
       entries.push({ key: button.key, label: button.label, button });
       continue;
     }
     if (added.has(key)) continue;
     added.add(key);
-    const moves = new Map(bundle.map((each) => [targetOf(each.move), each.move]));
+    const moves = new Map(bundle.map((each) => [targetOf(each.move)!, each.move]));
     const { label, prompt } = pickText(move, context);
     entries.push({ key, label: `${label}…`, pick: { prompt, moves } });
   }

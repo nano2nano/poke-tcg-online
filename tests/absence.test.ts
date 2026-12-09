@@ -4,19 +4,13 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { botFromBytes } from "../src/bots.js";
-import {
-  encodePpoWeights,
-  legalMoves,
-  newPpoWeightsFile,
-  opponent,
-  type Player,
-} from "../src/engine.js";
+import { randomBot } from "../src/bots.js";
+import type { Player } from "../src/engine.js";
 import { commitSeed } from "../src/fingerprint.js";
 import { ABSENCE_LIMIT_MS, IDLE_LIMIT_MS, MatchHub, type SeatSocket } from "../src/hub.js";
-import { createMatch, submitMove, toMove, type Match } from "../src/match.js";
+import { createMatch, opponent, submitMove, type Match } from "../src/match.js";
 import { MatchRegistry } from "../src/registry.js";
-import { ensureCards, legalDecks, newMatch } from "./helpers.js";
+import { legalDecks, newMatch, nextToMove, toMove } from "./helpers.js";
 
 const socket = (): SeatSocket => ({ send() {}, close() {} });
 
@@ -36,7 +30,6 @@ function arena(match: Match) {
 
 describe("放置された対戦", () => {
   it("繋いでいる座席は、離れた座席の期限を過ぎても時間切れにならない", () => {
-    ensureCards();
     const match = newMatch("absence-1");
     const mover = toMove(match) as Player;
     const { attach, sweepAt } = arena(match);
@@ -49,7 +42,6 @@ describe("放置された対戦", () => {
   });
 
   it("手を持つ座席が離れたまま期限を過ぎたら、その座席の負けで終える", () => {
-    ensureCards();
     const match = newMatch("absence-2");
     const mover = toMove(match) as Player;
     const { hub, clock, sockets, attach, sweepAt } = arena(match);
@@ -67,7 +59,6 @@ describe("放置された対戦", () => {
   });
 
   it("一度も繋がなかった座席は、手を持った時刻から数える", () => {
-    ensureCards();
     const match = newMatch("absence-3");
     const mover = toMove(match) as Player;
     const { sweepAt } = arena(match);
@@ -78,7 +69,6 @@ describe("放置された対戦", () => {
   });
 
   it("戻ってくれば、次に離れたときは数え直す", () => {
-    ensureCards();
     const match = newMatch("absence-4");
     const mover = toMove(match) as Player;
     const { hub, clock, sockets, attach, sweepAt } = arena(match);
@@ -95,7 +85,6 @@ describe("放置された対戦", () => {
   });
 
   it("相手の番のあいだに離れていた時間は数えない", () => {
-    ensureCards();
     const match = newMatch("absence-5");
     const { hub, clock, sockets, attach, sweepAt } = arena(match);
     attach(0);
@@ -107,7 +96,7 @@ describe("放置された対戦", () => {
     const movedAt = 5 * ABSENCE_LIMIT_MS;
     clock.now = movedAt;
     while (toMove(match) === first) {
-      const [move] = legalMoves(match.state);
+      const move = nextToMove(match)?.legal[0];
       if (move === undefined) throw new Error("指せる手が無い");
       expect(submitMove(match, first, match.version, move, movedAt).ok).toBe(true);
     }
@@ -120,7 +109,7 @@ describe("放置された対戦", () => {
   });
 
   it("AI の座席は接続を持たないが、離れた座席としては数えない", () => {
-    const bot = botFromBytes("g0", encodePpoWeights(newPpoWeightsFile("test-bot")));
+    const bot = randomBot();
     // 先攻を変えて、AI が先に手を持つ対戦を探す。
     const match = ([0, 1] as Player[])
       .map((firstPlayer) =>

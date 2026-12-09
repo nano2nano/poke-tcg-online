@@ -1,12 +1,13 @@
 /**
  * 対局ログ（`docs/spec/battle-server.md` 6 節）。
  *
- * 唯一の情報源は seed と先攻と move 列である。局面もイベントも保存しない。エンジンの C-4
- * （同一 seed ＋同一 move 列 → 同一の状態列とイベント列）がこれを保証する。
+ * 唯一の情報源は seed と先攻と move 列である。局面もイベントも保存しない。エンジンの決定性
+ * （同じ seed と同じ move 列から、同じ局面とイベントの列になる）がこれを保証する。
  * どちらも再生で作り直せる値で、残すと桁が変わる。大きさの実測は 6.1 節にある。
  */
 
-import type { DeckList, GameOutcome, Player } from "./engine.js";
+import type { GameOutcome, Player } from "./engine.js";
+import type { DeckList } from "./deck.js";
 import { engineFingerprint, type EngineFingerprint, type SeedShares } from "./fingerprint.js";
 import {
   engineOutcome,
@@ -20,7 +21,7 @@ export interface MatchRecord {
   schemaVersion: number;
   matchId: string;
   engine: EngineFingerprint;
-  /** 16 進 32 桁（9 節）。 */
+  /** 16 進 64 桁（9 節）。 */
   seed: string;
   /** 公開された `nonce`。これと `seed` の対応が、シャッフルの公正さの検証になる（6.4 節）。 */
   seedNonce: string;
@@ -38,7 +39,7 @@ export interface MatchRecord {
   startedAt: string;
   endedAt: string;
   moves: LoggedMove[];
-  /** エンジンが付けた勝敗。投了と時間切れでは null。 */
+  /** エンジンが付けた勝敗。投了と時間切れは、負けを認めた勝敗として付く。 */
   outcome: GameOutcome | null;
   matchResult: MatchResult;
 }

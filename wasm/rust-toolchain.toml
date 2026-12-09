@@ -1,0 +1,6 @@
+# エンジン（engine-rust/rust-toolchain.toml）と同じ版に固定する。
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

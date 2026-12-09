@@ -8,7 +8,7 @@ import { AccountStore } from "../src/accounts.js";
 import { concede } from "../src/match.js";
 import { MatchRegistry } from "../src/registry.js";
 import { SEAT_NOT_FOUND, SEAT_REPLACED, type ServerMessage } from "../src/protocol.js";
-import { ensureCards, legalDecks, startTossed } from "./helpers.js";
+import { legalDecks, startTossed } from "./helpers.js";
 import { startStorage } from "./worker.js";
 
 let storage: Awaited<ReturnType<typeof startStorage>>;
@@ -79,7 +79,6 @@ async function player(arena: Pick<Arena, "accounts">, name: string, roomCode?: s
 
 describe("相手を見つける", () => {
   it("同じルームコードの 2 人を繋ぐ", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby } = arena;
     const first = await join(arena, await player(arena, "a", "あいことば"));
@@ -91,7 +90,6 @@ describe("相手を見つける", () => {
   });
 
   it("ルームコードが違えば繋がない", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby } = arena;
     await join(arena, await player(arena, "a", "ひとつめ"));
@@ -105,7 +103,6 @@ describe("相手を見つける", () => {
    * 自分と自分の対戦が 1 局として記録に残り、そのプレイヤーに 1 勝 1 敗が付いてしまう。
    */
   it("同じプレイヤーは自分と当たらない", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby } = arena;
     const deck = legalDecks()[0];
@@ -126,7 +123,6 @@ describe("相手を見つける", () => {
   });
 
   it("ルームコードでも自分と当たらない", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby } = arena;
     const deck = legalDecks()[0];
@@ -139,7 +135,6 @@ describe("相手を見つける", () => {
   });
 
   it("マッチングキューは先に待っていた人から繋ぐ", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby } = arena;
     const first = await join(arena, await player(arena, "a"));
@@ -156,7 +151,6 @@ describe("相手を見つける", () => {
    * 別のタブの対戦が終わればレーティングは動く。チケットを取ったときの値を残すと、記録がずれる。
    */
   it("記録に残るレーティングは、待ち始めた時点ではなく対戦が始まった時点のもの", async () => {
-    ensureCards();
     const arena = newArena();
     const { accounts } = arena;
     const waiting = await accounts.create("さきに待つ人", 0);
@@ -178,7 +172,6 @@ describe("相手を見つける", () => {
   });
 
   it("検査を通らないデッキではマッチングキューに入れない", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby } = arena;
     const outcome = await join(arena, {
@@ -194,7 +187,6 @@ describe("相手を見つける", () => {
    * 何も起きていないのに、名前だけが変わっていることになる。
    */
   it("入れなかった人の表示名は書き換えない", async () => {
-    ensureCards();
     const arena = newArena();
     const { secret, account } = await arena.accounts.create("まえ", 0);
 
@@ -205,7 +197,6 @@ describe("相手を見つける", () => {
   });
 
   it("入れた人の表示名は書き換える", async () => {
-    ensureCards();
     const arena = newArena();
     const { secret, account } = await arena.accounts.create("まえ", 0);
 
@@ -223,7 +214,6 @@ describe("相手を見つける", () => {
  */
 describe("席の引き換え", () => {
   it("同じチケットで何度取りに来ても同じ座席を返す", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby } = arena;
     const first = await join(arena, await player(arena, "a", "へや"));
@@ -243,7 +233,6 @@ describe("席の引き換え", () => {
    * その人は指していないがプレイヤーとしては数えられていて、レーティングも動き、記録も残っている。
    */
   it("引き換えに来る前に終わった対戦は、降りたチケットと区別して答える", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby, registry } = arena;
     const first = await join(arena, await player(arena, "a", "へや"));
@@ -409,7 +398,6 @@ describe("席の引き換え", () => {
  */
 describe("続いている対戦", () => {
   it("引き換える前に入り直しても 2 局目を始めず、その席を返す", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby, registry } = arena;
     const deck = legalDecks()[0];
@@ -432,7 +420,6 @@ describe("続いている対戦", () => {
   });
 
   it("その場で席を受け取った側も、入り直せばその席を返す", async () => {
-    ensureCards();
     const arena = newArena();
     const deck = legalDecks()[0];
     await join(arena, await player(arena, "さき", "へや"));
@@ -448,7 +435,6 @@ describe("続いている対戦", () => {
   });
 
   it("シェアが開くのを待っている対戦も、続いている対戦として席を返す", async () => {
-    ensureCards();
     const arena = newArena();
     const deck = legalDecks()[0];
     const { secret } = await arena.accounts.create("まつひと", 0);
@@ -465,7 +451,6 @@ describe("続いている対戦", () => {
   });
 
   it("コイントスで落ちた対戦は、席を塞いだまま残さない", async () => {
-    ensureCards();
     const arena = newArena();
     arena.registry.toss = () => {
       throw new Error("トスで落ちる");
@@ -476,7 +461,6 @@ describe("続いている対戦", () => {
   });
 
   it("デッキが通らなくても、表示名を書き換えずに席を返す", async () => {
-    ensureCards();
     const arena = newArena();
     const deck = legalDecks()[0];
     const { secret, account } = await arena.accounts.create("まえ", 0);
@@ -491,7 +475,6 @@ describe("続いている対戦", () => {
   });
 
   it("決着の付いた対戦は、レジストリに残っていても数えない", async () => {
-    ensureCards();
     const arena = newArena();
     const deck = legalDecks()[0];
     const { secret } = await arena.accounts.create("まつひと", 0);
@@ -513,7 +496,6 @@ describe("続いている対戦", () => {
  */
 describe("決着の後始末で落ちない", () => {
   it("レーティングを保存できなくても、対戦は終わって決着は届く", async () => {
-    ensureCards();
     const registry = new MatchRegistry();
     const accounts = new AccountStore(db);
     const hub = new MatchHub({
@@ -538,7 +520,6 @@ describe("決着の後始末で落ちない", () => {
   });
 
   it("1 局の後始末で落ちても、同じスイープの別の対戦は終わる", async () => {
-    ensureCards();
     const registry = new MatchRegistry();
     const accounts = new AccountStore(db);
     let seen = 0;
@@ -569,7 +550,6 @@ describe("決着の後始末で落ちない", () => {
 
 describe("座席の接続", () => {
   it("座席トークンで局面一式を受け取る", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby, hub } = arena;
     const first = await join(arena, await player(arena, "a", "へや"));
@@ -591,7 +571,6 @@ describe("座席の接続", () => {
   });
 
   it("同じ座席に 2 本目が繋がったら古いほうを閉じる", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby, hub } = arena;
     const first = await join(arena, await player(arena, "a", "へや"));
@@ -610,7 +589,6 @@ describe("座席の接続", () => {
   });
 
   it("知らない座席トークンでは繋がず、座席を捨ててよい合図を付けて断る", async () => {
-    ensureCards();
     const arena = newArena();
     const { hub } = arena;
     const socket = recorder();
@@ -620,7 +598,6 @@ describe("座席の接続", () => {
   });
 
   it("投了すると両座席へ決着が届き、そこで初めて seed が出る", async () => {
-    ensureCards();
     const arena = newArena();
     const { lobby, hub, registry } = arena;
     const first = await join(arena, await player(arena, "a", "へや"));
@@ -642,7 +619,7 @@ describe("座席の接続", () => {
       expect(ended?.t).toBe("ended");
       if (ended?.t === "ended") {
         expect(ended.matchResult).toEqual({ kind: "concede", winner: 1, conceded: 0 });
-        expect(ended.seed).toMatch(/^[0-9a-f]{32}$/);
+        expect(ended.seed).toMatch(/^[0-9a-f]{64}$/);
       }
     }
     // 終わった対戦はレジストリを離れる。

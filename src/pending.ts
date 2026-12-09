@@ -9,7 +9,8 @@
  * 公式の手順でも、先攻と後攻は山札を切って手札を引くより前に決める。
  */
 
-import { opponent, type DeckList, type Player } from "./engine.js";
+import type { Player } from "./engine.js";
+import type { DeckList } from "./deck.js";
 import {
   commitSeed,
   commitShare,
@@ -90,11 +91,11 @@ export function tossCoin(pending: PendingMatch, nowMs: number): void {
 
 /**
  * 勝った座席が AI なら、AI が選んだ先攻。人なら null で、人が選ぶのを待つ。
- * 方策は対戦が始まってからの局面でしか手を選べないので、AI は決め打ちで後攻を選ぶ（7.3 節）。
+ * AI は決め打ちで後攻を選ぶ（7.3 節）。
  */
 export function botTurnOrder({ toss, bots }: PendingMatch): Player | null {
   if (toss === null || bots[toss.winner] === null) return null;
-  return opponent(toss.winner);
+  return toss.winner === 0 ? 1 : 0;
 }
 
 export function startPending(pending: PendingMatch, nowMs: number, firstPlayer: Player): Match {

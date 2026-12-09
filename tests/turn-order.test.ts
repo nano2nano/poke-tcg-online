@@ -6,20 +6,20 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AccountStore } from "../src/accounts.js";
-import { botFromBytes } from "../src/bots.js";
-import { encodePpoWeights, newPpoWeightsFile, opponent, type Player } from "../src/engine.js";
+import { randomBot } from "../src/bots.js";
+import type { Player } from "../src/engine.js";
 import { MatchHub, type SeatSocket } from "../src/hub.js";
 import { Lobby, type Seated } from "../src/lobby.js";
+import { opponent } from "../src/match.js";
 import { TURN_ORDER_DEADLINE_MS } from "../src/pending.js";
 import type { ServerMessage } from "../src/protocol.js";
 import { MatchRegistry } from "../src/registry.js";
-import { ensureCards, legalDecks } from "./helpers.js";
+import { legalDecks } from "./helpers.js";
 import { startStorage } from "./worker.js";
 
 let storage: Awaited<ReturnType<typeof startStorage>>;
 
 beforeAll(async () => {
-  ensureCards();
   storage = await startStorage();
 });
 
@@ -111,7 +111,7 @@ describe("先攻と後攻を選ぶ", () => {
   // 開き直すたびに対戦を作るので、既定の 5 秒では足りないことがある。
   it("AI がコイントスに勝ったら、後攻を選んでその場で始まる", { timeout: 30_000 }, async () => {
     const arena = newArena();
-    const bot = botFromBytes("g0", encodePpoWeights(newPpoWeightsFile("test-bot")));
+    const bot = randomBot();
     const [deck, botDeck] = legalDecks();
     const seen = new Set<Player>();
     // どちらが勝つかは seed で決まる。両方を見るまで開き直す。

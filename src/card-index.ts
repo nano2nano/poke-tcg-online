@@ -1,7 +1,7 @@
 /**
  * `defId` から表示に要る値を引く表。
  *
- * 盤面の射影（`playerView`）はカードを `{instanceId, defId}` としか持たない。
+ * 見え方はカードを番号と `defId` でしか持たない。
  * 名前はカードの定義の側にあり、それは対戦ごとに変わらないので、
  * 局面に混ぜず一度だけ配る。クライアントは取得して持っておく。
  *
@@ -9,8 +9,7 @@
  * 人が見分けに使う値も載せる。
  */
 
-import type { CardDef, CardDefId } from "./engine.js";
-import { isAceSpec, loadGeneratedCards, stadiumHalfOf } from "./engine.js";
+import { catalog, type CardDefId, type CardEntry } from "./engine.js";
 
 export interface CardBrief {
   name: string;
@@ -24,8 +23,8 @@ export interface CardBrief {
   attackDamages?: string[];
   abilities?: string[];
   trainerKind?: "item" | "supporter" | "tool" | "stadium";
-  /** 左右 2 枚で 1 つになるスタジアム。同じ名前の左右は、ほかの値では見分けられない。 */
-  stadiumHalf?: "right" | "left";
+  /** 2 枚で 1 つになるスタジアムの、どちらの半分か。同じ名前の 2 枚は、ほかの値では見分けられない。 */
+  stadiumHalf?: "first" | "second";
   /** 同じ名前の 4 枚制限の外にあるので、組む画面が上限を変える。 */
   basicEnergy?: true;
   /** デッキに 1 枚まで。組む画面が、2 枚目を足せないようにする。 */
@@ -43,7 +42,7 @@ let indexJson: string | null = null;
 export function cardIndex(): Record<string, CardBrief> {
   if (index !== null) return index;
   const built: Record<string, CardBrief> = {};
-  for (const def of loadGeneratedCards()) built[def.defId] = briefOf(def);
+  for (const card of catalog().cards) built[card.defId] = briefOf(card);
   index = built;
   return built;
 }
@@ -59,32 +58,35 @@ export function cardIndexJson(): string {
 /** 1 つに決まらないカードの候補。見分けに使う値は、デッキを組む画面と同じものを添える。 */
 export type CardChoice = CardBrief & { defId: CardDefId };
 
-export function choiceOf(def: CardDef): CardChoice {
-  return { defId: def.defId, ...briefOf(def) };
+export function choiceOf(card: CardEntry): CardChoice {
+  return { defId: card.defId, ...briefOf(card) };
 }
 
-export function briefOf(def: CardDef): CardBrief {
-  const print = def.prints[def.prints.length - 1];
-  const half = stadiumHalfOf(def.defId);
+export function briefOf(card: CardEntry): CardBrief {
+  const print = card.prints[card.prints.length - 1];
+  const trainer = card.kind !== "pokemon" && "toolAttacks" in card;
   return {
-    name: def.name,
-    kind: def.kind,
-    ...(def.kind === "pokemon"
+    name: card.name,
+    kind: card.kind === "pokemon" ? "pokemon" : trainer ? "trainer" : "energy",
+    ...(card.kind === "pokemon"
       ? {
-          hp: def.hp,
-          type: def.type,
-          stage: def.evolutionStage,
-          attacks: def.attacks.map((attack) => attack.name),
-          attackDamages: def.attacks.map((attack) => attack.printedDamage),
-          ...(def.abilities === undefined
+          hp: card.pokemon.hp,
+          type: card.pokemon.type,
+          stage: card.pokemon.stage,
+          attacks: card.pokemon.attacks.map((attack) => attack.name),
+          attackDamages: card.pokemon.attacks.map((attack) => attack.damage),
+          ...(card.abilities.length === 0
             ? {}
-            : { abilities: def.abilities.map((ability) => ability.name) }),
+            : { abilities: card.abilities.map((ability) => ability.name) }),
         }
       : {}),
-    ...(def.kind === "trainer" ? { trainerKind: def.trainerKind } : {}),
-    ...(half === null ? {} : { stadiumHalf: half }),
-    ...(def.kind === "energy" && def.basic ? { basicEnergy: true } : {}),
-    ...(isAceSpec(def.defId) ? { aceSpec: true } : {}),
+    ...(trainer ? { trainerKind: card.kind } : {}),
+    ...(trainer && card.toolAttacks.length > 0
+      ? { attacks: card.toolAttacks.map((attack) => attack.name) }
+      : {}),
+    ...(card.half === null ? {} : { stadiumHalf: card.half }),
+    ...(card.kind === "basicEnergy" ? { basicEnergy: true } : {}),
+    ...(card.aceSpec ? { aceSpec: true } : {}),
     ...(print === undefined || print.set === "" ? {} : { set: print.set }),
     ...(print?.number == null ? {} : { number: print.number }),
     ...(print === undefined ? {} : { cardID: print.cardID }),

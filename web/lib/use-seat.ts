@@ -18,7 +18,7 @@ import {
   seatEndTone,
   type Notice,
 } from "./describe.js";
-import { initialSeatState, seatReducer, type SeatState, type SetupAction } from "./match-state.js";
+import { initialSeatState, seatReducer, type SeatState } from "./match-state.js";
 import { checkShuffle, forgetSeat, type ShuffleCheck, type StoredSeat } from "./seat.js";
 import { appendToLog, type LogEntry } from "./event-log.js";
 
@@ -37,12 +37,11 @@ export interface Seating {
    */
   left: { text: string; resumable: boolean } | null;
   /**
-   * 手か準備の答えを送って、返事を待っているあいだ。続けて押すと、2 つ目は古い局面への手として
+   * 手を送って、返事を待っているあいだ。続けて押すと、2 つ目は古い局面への手として
    * 断られ、通った 1 つ目まで通らなかったように見える。
    */
   awaiting: boolean;
   send: (message: ClientMessage) => void;
-  choose: (action: SetupAction) => void;
 }
 
 /**
@@ -148,7 +147,6 @@ export function useSeat(
 
     function receive(message: ServerMessage) {
       if (message.t !== "pong") setAwaiting(false);
-      // 準備の選びかけは画面の操作でも変わるので、状態は `live` の 1 か所に置く。
       const before = live.current.state;
       const current = seatReducer(before, message);
       live.current.state = current;
@@ -160,7 +158,7 @@ export function useSeat(
           const notices = describeEvents(happened, [current.view, before.view], who, cardTable());
           log(notices, false);
           // 対戦が始まったあとに開いた画面では、先攻はもう済んだ話なので出さない。
-          if (message.t === "sync" && !firstPlayerShown && message.view.phase === "setup") {
+          if (message.t === "sync" && !firstPlayerShown && message.view.setup) {
             firstPlayerShown = true;
             const first =
               message.firstPlayer === seated.seat
@@ -312,9 +310,7 @@ export function useSeat(
     const { socket, log } = live.current;
     if (socket?.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify(message));
-      if (message.t === "move" || message.t === "setup" || message.t === "turn-order") {
-        setAwaiting(true);
-      }
+      if (message.t === "move" || message.t === "turn-order") setAwaiting(true);
       return;
     }
     // 押してから確かめるまでのあいだに切れることがある。黙って捨てると、送れたと思われる。
@@ -324,11 +320,5 @@ export function useSeat(
     });
   }, []);
 
-  const choose = useCallback((action: SetupAction) => {
-    const next = seatReducer(live.current.state, action);
-    live.current.state = next;
-    setState(next);
-  }, []);
-
-  return { state, connection, events, shuffle, left, awaiting, send, choose };
+  return { state, connection, events, shuffle, left, awaiting, send };
 }

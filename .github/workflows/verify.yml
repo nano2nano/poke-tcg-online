@@ -41,7 +41,7 @@ jobs:
 
       - uses: ./.github/actions/checkout-engine
         with:
-          deploy-key: ${{ secrets.ENGINE_DEPLOY_KEY }}
+          deploy-key: ${{ secrets.ENGINE_RUST_DEPLOY_KEY }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -51,7 +51,7 @@ jobs:
       - name: 依存を入れる
         run: npm ci
 
-      # 型検査、書式、全テスト。engine/ 配下は .prettierignore で書式検査の対象外。
+      # 型検査、書式、全テスト。engine-rust/ と wasm/ の配下は .prettierignore で書式検査の対象外。
       - name: 検査する
         run: npm run verify:all
 
@@ -105,7 +105,7 @@ jobs:
 
       - uses: ./.github/actions/checkout-engine
         with:
-          deploy-key: ${{ secrets.ENGINE_DEPLOY_KEY }}
+          deploy-key: ${{ secrets.ENGINE_RUST_DEPLOY_KEY }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

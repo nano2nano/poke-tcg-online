@@ -281,7 +281,7 @@ function FloatingHit({ hit, board }: { hit: Floating; board: RefObject<HTMLEleme
     if (span === null || area === null) return;
     /** 置けたか、置く先がもう無ければ true を返す。 */
     const place = () => {
-      const pokemon = area.querySelector(`.pokemon[data-in-play-id="${CSS.escape(hit.target)}"]`);
+      const pokemon = area.querySelector(`.pokemon[data-field-no="${hit.target}"]`);
       span.hidden = true;
       if (pokemon === null) return true;
       if (pokemon.hasAttribute("data-moving")) return false;

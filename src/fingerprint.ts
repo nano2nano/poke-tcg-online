@@ -7,6 +7,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
+import { catalog } from "./engine.js";
 
 /**
  * ログのレコードの形の版。読み手はこれを見て解釈を選ぶ。
@@ -15,25 +16,29 @@ import { createHash, randomBytes } from "node:crypto";
  * 3: `seed` が数値から 16 進 32 桁の文字列になった（6.4 節、9 節）。
  * 4: `firstPlayer` が `seed` から読んだ値でなく、コイントスに勝った座席が選んだ再生の入力になった（2.5 節）。
  *    3 までの記録は先攻がコイントスの結果と必ず同じなので、同じ読み方で再生できる。
+ * 5: エンジンを Rust 版へ移した。手の形が変わり、1 手ごとに指した座席を持つ。`seed` は 16 進 64 桁になり、
+ *    エンジンの同一性はカードデータのハッシュでなく、カードの表の指紋で持つ。
  */
-export const REPLAY_SCHEMA_VERSION = 4;
+export const REPLAY_SCHEMA_VERSION = 5;
 
 /**
  * 再生できる最も古い版（6.4 節）。
  *
  * **欄が増えただけでは上げない。** 上げるのは、これより前の記録が、いまのエンジンで
- * **別の対戦を再生してしまう**ときだけである。3 に上げた経緯は 9 節にある。
+ * **別の対戦を再生してしまう**ときだけである。4 までの記録は別のエンジンの手で書かれていて、いまのエンジンでは読めない。
  *
  * 上げ忘れても `replayability` の種の突き合わせが同じ記録を止める。あちらは導出を
  * やり直すので、判断を挟まない。
  */
-export const OLDEST_REPLAYABLE_SCHEMA_VERSION = 3;
+export const OLDEST_REPLAYABLE_SCHEMA_VERSION = 5;
 
 export interface EngineFingerprint {
   /** エンジンの submodule が指す commit。取れなければ "unknown"。 */
   commit: string;
-  /** 正規カードデータの内容ハッシュ。これの不一致は再生を拒否する理由になる。 */
-  cardDataSha256: string;
+  /**
+   * カードの表の指紋。カードデータとカードの効果の両方から作られる。これの不一致は再生を拒否する理由になる。
+   */
+  cardTable: string;
   replaySchemaVersion: number;
 }
 
@@ -42,12 +47,11 @@ export interface EngineFingerprint {
  * Worker の中にはリポジトリのファイルも `git` も無いので、実行時には求められない。
  */
 declare const __ENGINE_COMMIT__: string;
-declare const __CARD_DATA_SHA256__: string;
 
 export function engineFingerprint(): EngineFingerprint {
   return {
     commit: __ENGINE_COMMIT__,
-    cardDataSha256: __CARD_DATA_SHA256__,
+    cardTable: catalog().fingerprint,
     replaySchemaVersion: REPLAY_SCHEMA_VERSION,
   };
 }
@@ -92,9 +96,6 @@ export function noShares(): SeedShares {
  */
 export const SEED_SHARE_PATTERN = /^[0-9a-f]{64}$/;
 
-/** `seed` の桁数。エンジンの `RngState` の幅（128 ビット）に合わせる。 */
-const SEED_HEX_DIGITS = 32;
-
 export function commitSeed(
   nonce: string = randomBytes(32).toString("hex"),
   shares: SeedShares = noShares(),
@@ -102,7 +103,7 @@ export function commitSeed(
   const digest = createHash("sha256").update(seedInput(nonce, shares)).digest();
   return {
     nonce,
-    seed: digest.toString("hex").slice(0, SEED_HEX_DIGITS),
+    seed: digest.toString("hex"),
     commit: createHash("sha256").update(`commit:${nonce}`).digest("hex"),
     shares,
   };

@@ -11,13 +11,12 @@ import { MAX_SPECTATORS, MAX_SPECTATORS_PER_MATCH, MatchHub, type SeatSocket } f
 import { concede } from "../src/match.js";
 import { MatchRegistry } from "../src/registry.js";
 import { startWorker, type TestWorker } from "./worker.js";
-import { ensureCards, legalDecks, newMatch } from "./helpers.js";
+import { legalDecks, newMatch } from "./helpers.js";
 
 let worker: TestWorker;
 let base: string;
 
 beforeAll(async () => {
-  ensureCards();
   worker = await startWorker({ ACCOUNT_BURST: "0" });
   base = worker.host;
 });
@@ -263,7 +262,6 @@ function fakeSocket(): SeatSocket & { sent: Json[]; closed: boolean } {
 describe("先攻", () => {
   // 先攻を決めた `game-started` は対戦を作るときに出て、delta には載らない。画面が先攻を出すには sync が要る。
   it("座席と観戦者の sync に、エンジンが決めた先攻が載る", () => {
-    ensureCards();
     const registry = new MatchRegistry();
     const hub = new MatchHub({ registry, now: () => 0 });
     const matches = Array.from({ length: 8 }, (_, index) => newMatch(`hub-first-${index}`));
@@ -285,7 +283,6 @@ describe("先攻", () => {
 
 describe("サーバ全体の観戦者の上限", () => {
   it("溢れたら断り、終わった対戦の観戦者は閉じて数から外す", () => {
-    ensureCards();
     const registry = new MatchRegistry();
     const hub = new MatchHub({ registry, now: () => 0 });
     const matches = Array.from(

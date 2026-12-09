@@ -5,25 +5,19 @@
  * 1 局の局面の数は手数と同じで、AI どうしの対戦でもサーバが送る量を越えない。
  */
 
-import type { Player, SpectatorView } from "../../src/engine.js";
-import type { Notice, Side } from "./describe.js";
+import type { FieldNo, Player, PlayerEvent } from "../../src/engine.js";
+import type { Notice, View } from "./describe.js";
 
-/**
- * 描くものだけを持つ。AI どうしの対戦では座席ごとに射影が届くが、相手の側は同じ盤面を伏せただけなので捨てる。
- * 局面は 1 局ぶん溜まるので、持つ量はそのままメモリに効く。
- */
 export interface WatchFrame {
   stateVersion: number;
   /** 両者の手札まで描くか。両座席とも AI の対戦で、座席の射影が届いたときだけ真。 */
   open: boolean;
-  /** 座席ごとの場。添字は座席。 */
-  sides: [Side, Side];
-  stadium: SpectatorView["stadium"];
-  /** この局面へ来るあいだに山札を切った座席。 */
-  shuffled: Player[];
-  toMove: Player | null;
+  /** 描く盤面。`open` なら、両者とも自分の側の射影で手札まで持つ。 */
+  view: View;
+  /** 前の局面からこの局面へ来るあいだに起きたこと。 */
+  events: PlayerEvent[];
   /** この局面へ来た手。繋いだ直後の局面と、人が座る対戦には無い。 */
-  moved: { seat: Player; text: string; targets: string[] } | null;
+  moved: { seat: Player; text: string; targets: FieldNo[] } | null;
   /** 対戦ログに足す行。古い順。1 手ずつ進んだときは、盤面の演出にも出す。 */
   lines: Notice[];
 }

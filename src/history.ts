@@ -10,8 +10,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { applyMove, legalMoves, movesEqual, playerView, projectEvents } from "./engine.js";
-import type { DomainEvent, GameState, Move, PlayerEvent, PlayerView } from "./engine.js";
+import type { Game, Move, PlayerEvent, View } from "./engine.js";
 import {
   engineFingerprint,
   OLDEST_REPLAYABLE_SCHEMA_VERSION,
@@ -26,7 +25,7 @@ export interface ReplayFrame {
   ply: number;
   moveCount: number;
   /** 座席ごとの盤面。終わった対戦なので、当人には両側を見せる。 */
-  views: [PlayerView, PlayerView];
+  views: [View, View];
   /** この手前の局面からこの局面へ移る手。`ply` が 0 なら null。 */
   playedMove: Move | null;
   /**
@@ -36,7 +35,7 @@ export interface ReplayFrame {
    * 指したあとの盤面からは引けない。1 手戻った盤面を画面が取り直すと往復が倍になるため、
    * ここで一緒に返す。射影を通す点は `views` と同じである。
    */
-  beforeViews: [PlayerView, PlayerView] | null;
+  beforeViews: [View, View] | null;
   /** その手で起きたこと。座席 0 から見た射影と座席 1 から見た射影。 */
   events: [PlayerEvent[], PlayerEvent[]];
   /** エンジンの版が記録と違うまま再生している。盤面は合っていないかもしれない（§6.3）。 */
@@ -61,7 +60,7 @@ export type Replayability =
   | { kind: "ok"; engineCommitDiffers: boolean }
   | { kind: "schema-too-old"; recorded: number; oldest: number }
   | { kind: "seed-commitment-mismatch" }
-  | { kind: "card-data-mismatch"; expected: string; actual: string };
+  | { kind: "card-table-mismatch"; expected: string; actual: string };
 
 export function replayability(
   record: MatchRecord,
@@ -85,11 +84,11 @@ export function replayability(
    * 止めずに `failures` へ載せて先へ進む。画面へ出すかどうかはこちらで決める。
    */
   if (!seedCommitmentHolds(record)) return { kind: "seed-commitment-mismatch" };
-  if (record.engine.cardDataSha256 !== fingerprint.cardDataSha256) {
+  if (record.engine.cardTable !== fingerprint.cardTable) {
     return {
-      kind: "card-data-mismatch",
-      expected: record.engine.cardDataSha256,
-      actual: fingerprint.cardDataSha256,
+      kind: "card-table-mismatch",
+      expected: record.engine.cardTable,
+      actual: fingerprint.cardTable,
     };
   }
   return { kind: "ok", engineCommitDiffers: record.engine.commit !== fingerprint.commit };
@@ -111,35 +110,36 @@ export function isMatchId(value: string): boolean {
 /** 前へ戻るときは、手前のチェックポイントから指し直す。間隔はその手数の上限になる。 */
 const CHECKPOINT_EVERY = 16;
 
+/** 覚えておく対戦の数。越えたら、いちばん長く読まれていないものから捨てる。 */
 const CACHED_REPLAYS = 32;
 
-interface Checkpoint {
+/** 最後に返した局面と、そこで画面に出した値。 */
+interface Shown {
   applied: number;
-  state: GameState;
-  /** `applied` 手目で起きたこと。0 手目なら対戦の開始で起きたこと。 */
-  events: DomainEvent[];
-  /** `applied` 手目を指す直前の局面。0 手目なら null。 */
-  before: GameState | null;
+  game: Game;
+  views: [View, View];
+  events: [PlayerEvent[], PlayerEvent[]];
+  beforeViews: [View, View] | null;
   playedMove: Move | null;
 }
 
 interface CachedReplay {
-  /** 手数がキー。0 手目は必ずある。 */
-  checkpoints: Map<number, Checkpoint>;
-  /** 最後に描いた局面。1 手ずつ進むときは、ここから 1 手だけ指せば済む。 */
-  latest: Checkpoint;
-  /** 記録された手が指せなかった地点。見つかるまでは null。 */
+  /** `CHECKPOINT_EVERY` 手ごとの盤面。前へ戻るときの出発点にする。 */
+  checkpoints: Map<number, Game>;
+  /** 1 手ずつ先へ辿るときは、ここから 1 手で済む。 */
+  latest: Shown;
+  /** 記録の手を指せなかった手数。そこから先の盤面は作れない。 */
   divergedAt: number | null;
 }
 
+function viewsOf(game: Game): [View, View] {
+  return [game.view(0), game.view(1)];
+}
+
 /**
- * リプレイの局面のキャッシュ（6.6 節）。直近に読まれた対戦から順に残す。
+ * 読み返している対戦の盤面を、メモリにだけ覚えておく。
  *
- * 無いと、1 手進めるたびに初手から指し直すことになる。同期で走るので、そのあいだ
- * 進行中の対戦の手も定期処理も止まる。
- *
- * キーは対戦 ID ではなく、盤面を決める中身（seed、デッキ、手の列）のハッシュにする。
- * 対戦 ID で引くと、同じ ID で中身の違う記録に、前に読んだ別の記録の盤面を返しうる。
+ * 盤面は WASM の側のメモリにある。ガベージコレクションに任せると、いつ返るかが決まらないので、捨てるときに `free` で返す。
  */
 export class ReplayCache {
   private readonly entries = new Map<string, CachedReplay>();
@@ -150,35 +150,40 @@ export class ReplayCache {
     const key = contentKey(record);
     const found = this.entries.get(key);
     if (found !== undefined) {
-      // `Map` は入れた順に並ぶ。読んだものを後ろへ回すと、先頭が最も長く読まれていないものになる。
       this.entries.delete(key);
       this.entries.set(key, found);
       return found;
     }
-    const created = startGame(record.seed, record.decks, record.firstPlayer);
-    const start: Checkpoint = {
-      applied: 0,
-      state: created.state,
-      events: created.events,
-      before: null,
-      playedMove: null,
-    };
+    const start = startGame(record.seed, record.decks, record.firstPlayer);
     const entry: CachedReplay = {
       checkpoints: new Map([[0, start]]),
-      latest: start,
+      latest: {
+        applied: 0,
+        game: start.fork(),
+        views: viewsOf(start),
+        events: [start.events(0), start.events(1)],
+        beforeViews: null,
+        playedMove: null,
+      },
       divergedAt: null,
     };
     this.entries.set(key, entry);
-    for (const oldest of this.entries.keys()) {
+    for (const [oldest, dropped] of this.entries) {
       if (this.entries.size <= this.capacity) break;
       this.entries.delete(oldest);
+      dropped.latest.game.free();
+      for (const game of dropped.checkpoints.values()) game.free();
     }
     return entry;
   }
 }
 
+/**
+ * 記録の中身から作る鍵。`matchId` で引くと、同じ識別子で中身の違う記録（テストや、
+ * 書き直した記録）が前の盤面を返す。
+ */
 function contentKey(record: MatchRecord): string {
-  const moves = record.moves.map((logged) => logged.move);
+  const moves = record.moves.map((logged) => [logged.seat, logged.move]);
   return createHash("sha256")
     .update(JSON.stringify([record.seed, record.decks, record.firstPlayer, moves]))
     .digest("hex");
@@ -186,28 +191,22 @@ function contentKey(record: MatchRecord): string {
 
 const sharedCache = new ReplayCache();
 
-function nearest(entry: CachedReplay, target: number): Checkpoint {
-  let best = entry.checkpoints.get(0)!;
-  for (
-    let at = Math.floor(target / CHECKPOINT_EVERY) * CHECKPOINT_EVERY;
-    at >= 0;
-    at -= CHECKPOINT_EVERY
-  ) {
-    const found = entry.checkpoints.get(at);
-    if (found !== undefined) {
-      best = found;
-      break;
-    }
+/** `target` 手より手前で、いちばん近い覚えている盤面の写し。 */
+function forkBefore(entry: CachedReplay, target: number): { applied: number; game: Game } {
+  const { latest } = entry;
+  let at = Math.floor((target - 1) / CHECKPOINT_EVERY) * CHECKPOINT_EVERY;
+  while (!entry.checkpoints.has(at)) at -= CHECKPOINT_EVERY;
+  if (latest.applied < target && latest.applied > at) {
+    return { applied: latest.applied, game: latest.game.fork() };
   }
-  const latest = entry.latest;
-  return latest.applied <= target && latest.applied > best.applied ? latest : best;
+  return { applied: at, game: (entry.checkpoints.get(at) as Game).fork() };
 }
 
 /**
  * `ply` 手まで進めた局面を返す。
  *
- * 返すのは `playerView` と `projectEvents` の結果だけである（1 節の S-2）。
- * 終わった対戦でも、生の `GameState` を外へ出す経路は作らない。
+ * 返すのは、座席ごとに絞った見え方とイベントだけである（1 節の S-2）。
+ * 終わった対戦でも、絞る前の盤面を外へ出す経路は作らない。
  *
  * **読み返せない記録からは盤面を作らず、投げる。** 呼ぶ順番だけに頼ると、断るはずの記録が
  * 1 回の呼び出しで「誤りの無い別の対戦」として出る。出たものが別の対戦だと、読む人には分からない。
@@ -222,65 +221,65 @@ export function frameAt(
   if (readable.kind !== "ok") {
     throw new Error(`読み返せない記録から盤面を作ろうとした: ${readable.kind}`);
   }
-  // 手数は整数に丸める。丸めないと `ply: 1.5` を受け取り、盤面は 2 手目の後なのに
-  // 応答には 1.5 と返る。数でないものだけ 0 にし、大きすぎるものは下の丸めに任せる。
   const asked = Number.isNaN(ply) ? 0 : Math.floor(ply);
   const target = Math.max(0, Math.min(asked, record.moves.length));
   const entry = cache.entryFor(record);
-  // 指せない地点が分かっていれば、その先は指さずに、見つけたときと同じ答えを返す。
-  const reachable = entry.divergedAt === null ? target : Math.min(target, entry.divergedAt);
-  let at = nearest(entry, reachable);
 
-  for (let index = at.applied; index < reachable; index++) {
-    const logged = record.moves[index];
-    if (logged === undefined) break;
-    /**
-     * **指す前に、いまのエンジンの合法手と突き合わせる。** 版が違えば、記録された手が
-     * 合法でなくなりうる。そのまま `applyMove` へ渡すとエンジンが投げ、
-     * エンドポイントはその例外メッセージをそのまま 400 で外へ出す。読む人に意味が無く、その対戦はここから先へ進めなくなる。
-     * §6.3 は版の違いを警告にとどめると決めているので、止めるのはこの 1 局のこの地点だけにする。
-     */
-    if (!legalMoves(at.state).some((candidate) => movesEqual(candidate, logged.move))) {
-      entry.divergedAt = index;
-      break;
-    }
-    let next: ReturnType<typeof applyMove>;
-    try {
-      next = applyMove(at.state, logged.move);
-    } catch (error) {
-      // 合法手に在ったのに通らないのはエンジン側の話である。外へ例外メッセージは出さず、ここで止める。
-      console.warn(`${record.matchId} の ${index} 手目を指せなかった:`, error);
-      entry.divergedAt = index;
-      break;
-    }
-    /**
-     * 指せてから「直前の局面」を進める。先に進めると、**止まったときだけ 1 手ずれる。**
-     * `playedMove` は 1 つ前の手のままなので、クライアントはその手で使ったカードを
-     * 1 手あとの手札から探すことになり、名前が引けずにインスタンス ID がそのまま出る。
-     */
-    at = {
-      applied: index + 1,
-      state: next.state,
-      events: next.events,
-      before: at.state,
-      playedMove: logged.move,
-    };
-    if (at.applied % CHECKPOINT_EVERY === 0) entry.checkpoints.set(at.applied, at);
-  }
-  entry.latest = at;
-  // 指せない地点は、頼まれた手数がそこを越えたときだけ知らせる。キャッシュの有無で答えを変えないため。
-  const divergedAt =
-    entry.divergedAt !== null && target > entry.divergedAt ? entry.divergedAt : null;
+  // 指せない手に当たったら、そこを覚えて手前を作り直す。
+  while (entry.latest.applied !== reachable(entry, target)) advance(record, entry, target);
 
+  const shown = entry.latest;
   return {
     matchId: record.matchId,
-    ply: at.applied,
+    ply: shown.applied,
     moveCount: record.moves.length,
-    views: [playerView(at.state, 0), playerView(at.state, 1)],
-    playedMove: at.playedMove,
-    beforeViews: at.before === null ? null : [playerView(at.before, 0), playerView(at.before, 1)],
-    events: [projectEvents(at.events, 0), projectEvents(at.events, 1)],
+    views: shown.views,
+    playedMove: shown.playedMove,
+    beforeViews: shown.beforeViews,
+    events: shown.events,
     engineCommitDiffers: record.engine.commit !== fingerprint.commit,
-    divergedAt,
+    divergedAt: entry.divergedAt !== null && target > entry.divergedAt ? entry.divergedAt : null,
+  };
+}
+
+function reachable(entry: CachedReplay, target: number): number {
+  return entry.divergedAt === null ? target : Math.min(target, entry.divergedAt);
+}
+
+/** `entry.latest` を `target` 手（指せない手があればその手前）の局面にする。指せない手に当たったら、覚えて戻る。 */
+function advance(record: MatchRecord, entry: CachedReplay, target: number): void {
+  const goal = reachable(entry, target);
+  if (goal === 0) {
+    const start = entry.checkpoints.get(0) as Game;
+    show(entry, { applied: 0, game: start.fork(), beforeViews: null, playedMove: null });
+    return;
+  }
+  const { applied, game } = forkBefore(entry, goal);
+  let beforeViews: [View, View] | null = null;
+  for (let index = applied; index < goal; index++) {
+    const logged = record.moves[index] as MatchRecord["moves"][number];
+    if (index === goal - 1) beforeViews = viewsOf(game);
+    try {
+      game.apply(logged.seat, logged.move);
+    } catch (error) {
+      console.warn(`${record.matchId} の ${index} 手目を指せなかった:`, error);
+      game.free();
+      entry.divergedAt = index;
+      return;
+    }
+    if ((index + 1) % CHECKPOINT_EVERY === 0 && !entry.checkpoints.has(index + 1)) {
+      entry.checkpoints.set(index + 1, game.fork());
+    }
+  }
+  const playedMove = (record.moves[goal - 1] as MatchRecord["moves"][number]).move;
+  show(entry, { applied: goal, game, beforeViews, playedMove });
+}
+
+function show(entry: CachedReplay, at: Omit<Shown, "views" | "events">): void {
+  entry.latest.game.free();
+  entry.latest = {
+    ...at,
+    views: viewsOf(at.game),
+    events: [at.game.events(0), at.game.events(1)],
   };
 }
