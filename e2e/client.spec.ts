@@ -23,9 +23,21 @@ import {
   type CardView,
   type Condition,
   type Move,
+  type PlayerEvent,
 } from "../src/engine.js";
-import type { ServerMessage, SpectatorSyncMessage, SyncMessage } from "../src/protocol.js";
-import { card, pokemon, side, view } from "../web/lib/test-views.js";
+import type {
+  DeltaMessage,
+  ServerMessage,
+  SpectatorSyncMessage,
+  SyncMessage,
+} from "../src/protocol.js";
+import {
+  card as cardOf,
+  pokemon,
+  side as sideOf,
+  transfer,
+  view as viewOf,
+} from "../web/lib/test-views.js";
 
 /**
  * 画面が投げっぱなしにした例外を集め、テストの終わりに 1 つも無いことを確かめる。
@@ -109,12 +121,6 @@ async function join(page: Page, room: string): Promise<void> {
  */
 async function playOne(page: Page): Promise<boolean> {
   try {
-    // 準備はまとめて出す。バトル場だけ選び、ベンチは空のまま出す。
-    if (await page.locator("#setup-submit").isVisible()) {
-      await page.locator("#setup-active button").first().click({ timeout: 1_000 });
-      await page.locator("#setup-submit").click({ timeout: 1_000 });
-      return true;
-    }
     // 番の中の手は畳んだ一覧に入るので、開いてから指す。開いた一覧は開いたままになる。
     // 一覧の手があればそちらを先に指し、無ければ番を終える。両方は同じ描画で出る。
     await page.locator("#moves button, #end-turn").first().waitFor({ timeout: 1_000 });
@@ -298,12 +304,10 @@ test("同じルームコードの 2 人が繋がり、手番側にだけ手が�
 
   /**
    * **手が並ぶのは片側だけである。** サーバは手番でない座席へ `legalMoves` を送らない。
-   * 両方に並ぶなら、射影ではなく生の局面が流れている。準備は両座席が同時に出すので、済ませてから見る。
+   * 両方に並ぶなら、射影ではなく生の局面が流れている。準備は両座席が同時に進めるので、済ませてから見る。
    */
-  await expect.poll(() => seenA()?.phase).toBe("setup");
-  while (seenA()?.phase === "setup") await advance(a, b, seenA);
-  await expect.poll(() => seenA()?.phase).not.toBe("setup");
-  await expect.poll(() => seenB()?.phase).not.toBe("setup");
+  await finishSetup(a, b, seenA);
+  await expect.poll(() => seenB()?.setup).toBe(false);
   for (const page of [a, b]) {
     await expect(page.locator("#moves button, #moves .waiting, #end-turn").first()).toBeVisible();
   }
@@ -318,53 +322,19 @@ test("同じルームコードの 2 人が繋がり、手番側にだけ手が�
 
 interface Seen {
   stateVersion: number;
-  phase: string;
-  viewer: number;
-  turnPlayer: number;
-  choice: { owner: number; kind: string } | undefined;
-  /** サーバが送った準備の状態（`choose` か `submitted`）。 */
-  setup: string | null;
-  hand: { instanceId: string; defId: string }[];
-  activeDefId: string | null;
-  benchCount: number;
+  setup: boolean;
+  /** この座席が答える選択の種類。答えるものが無ければ null。 */
+  asked: Ask["type"] | null;
 }
 
-interface SeenPokemon {
-  stack: { defId: string }[];
-}
-
-/**
- * 局面を運ぶメッセージから、画面の文言を読まずに準備のどこにいるかを知るための値を取り出す。
- * 選択の `kind` と持ち主は、持ち主でない座席の射影にも載る。
- */
-function seenIn(message: {
-  t: string;
-  stateVersion?: number;
-  setup?: { kind: string } | null;
-  view?: {
-    phase: string;
-    viewer: number;
-    turnPlayer: number;
-    choices: { owner: number; kind: string }[];
-    self: {
-      hand: { instanceId: string; defId: string }[];
-      active: SeenPokemon | null;
-      bench: (SeenPokemon | null)[];
-    };
-  };
-}): Seen | null {
-  if ((message.t !== "sync" && message.t !== "delta") || message.view === undefined) return null;
+/** 局面を運ぶメッセージから、画面の文言を読まずに対戦のどこにいるかを知るための値を取り出す。 */
+function seenIn(message: ServerMessage): Seen | null {
+  if (message.t !== "sync" && message.t !== "delta") return null;
   const { view } = message;
   return {
-    stateVersion: message.stateVersion ?? -1,
-    phase: view.phase,
-    viewer: view.viewer,
-    turnPlayer: view.turnPlayer,
-    choice: view.choices.at(-1),
-    setup: message.setup?.kind ?? null,
-    hand: view.self.hand,
-    activeDefId: view.self.active?.stack.at(-1)?.defId ?? null,
-    benchCount: view.self.bench.filter((pokemon) => pokemon !== null).length,
+    stateVersion: message.stateVersion,
+    setup: view.setup,
+    asked: view.pending.find(({ player }) => player === view.viewer)?.ask.type ?? null,
   };
 }
 
@@ -378,26 +348,6 @@ function lastSeen(page: Page): () => Seen | null {
   return () => seen;
 }
 
-/**
- * 自分の番の途中で相手が選ぶ局面（きぜつしたあとにバトル場へ出すポケモンなど）は、きぜつまで
- * 指さないと来ない。準備も手番のプレイヤーでない側が選ぶので、その `phase` を書き換えて作る。
- * まとめて出す準備の状態も落とし、エンジンの選択を 1 つずつ答える画面にする。
- */
-async function relabelSetupAsMain(page: Page): Promise<() => Seen | null> {
-  let seen: Seen | null = null;
-  await page.routeWebSocket(/\/ws\?/, (client) => {
-    const server = client.connectToServer();
-    server.onMessage((raw) => {
-      const message = JSON.parse(String(raw));
-      if (message.view?.phase === "setup") message.view.phase = "main";
-      if (message.setup !== undefined) message.setup = null;
-      seen = seenIn(message) ?? seen;
-      client.send(JSON.stringify(message));
-    });
-  });
-  return () => seen;
-}
-
 /** 1 手指し、その局面が届くまで待つ。待たずに続けると、古い局面を見て次の手を選ぶ。 */
 async function advance(a: Page, b: Page, seen: () => Seen | null): Promise<void> {
   const before = seen()?.stateVersion ?? -1;
@@ -405,167 +355,69 @@ async function advance(a: Page, b: Page, seen: () => Seen | null): Promise<void>
   await expect.poll(() => seen()?.stateVersion ?? -1).toBeGreaterThan(before);
 }
 
-/**
- * `page` の座席が準備をまとめて出せるところまで進める。引き直す座席なら、たねのある相手が
- * 先にサイドまで進んでから引き直すので（公式ルールガイド「G 対戦準備」5.b）、手番の側に先に出させる。
- */
-async function untilChoose(
-  page: Page,
-  other: Page,
-  seen: () => Seen | null,
-  seenOther: () => Seen | null,
-): Promise<void> {
-  await expect.poll(() => seen()?.phase).toBe("setup");
-  await expect.poll(() => seenOther()?.phase).toBe("setup");
-  while (seen()?.setup !== "choose") {
+/** 対戦の準備を済ませる。 */
+async function finishSetup(a: Page, b: Page, seen: () => Seen | null): Promise<void> {
+  await expect.poll(seen).not.toBeNull();
+  while (seen()?.setup) await advance(a, b, seen);
+}
+
+/** `page` の座席がポケモンを置くところまで、対戦の準備を進める。 */
+async function untilPlacing(page: Page, other: Page, seen: () => Seen | null): Promise<void> {
+  await expect.poll(seen).not.toBeNull();
+  while (seen()?.asked !== "place") {
     const before = seen()?.stateVersion ?? -1;
-    const mover = seen()?.choice?.owner === seen()?.viewer ? page : other;
-    await expect(mover.locator("#setup-submit:visible, #moves button").first()).toBeVisible();
-    expect(await playOne(mover)).toBe(true);
+    expect(await playOne(seen()?.asked === null ? other : page)).toBe(true);
     await expect.poll(() => seen()?.stateVersion ?? -1).toBeGreaterThan(before);
   }
 }
 
-/**
- * 両座席がそろって準備を出せる対戦を開く。片方だけが引き直す対戦では、たねのある側しか先に出せないので、
- * そうなったら閉じて別の対戦を開き直す。どちらになるかは seed で決まり、テストからは選べない。
- */
-async function pairBothChoosing(
-  browser: Browser,
-  errors: string[],
-  prefix: string,
-): Promise<{
-  a: Page;
-  b: Page;
-  seenA: () => Seen | null;
-  seenB: () => Seen | null;
-  close: () => Promise<void>;
-}> {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const [a, b, close] = await openPair(browser, errors);
-    const seenA = lastSeen(a);
-    const seenB = lastSeen(b);
-    await seatPair(a, b, `${prefix}-${Date.now()}-${attempt}`);
-    await expect.poll(() => seenA()?.phase).toBe("setup");
-    await expect.poll(() => seenB()?.phase).toBe("setup");
-    if (seenA()?.setup === "choose" && seenB()?.setup === "choose") {
-      return { a, b, seenA, seenB, close };
-    }
-    await close();
-  }
-  throw new Error("両座席がそろって準備を出せる対戦が開けない");
-}
-
-/**
- * 実際のポケカでは両者が裏向きで同時に置く。エンジンは 1 人ずつの選択に並べるが、
- * 番の来ていない側の答えもサーバが預かるので、後攻が先に出しても待たされない。
- */
-test("対戦準備は、番を待たずに両座席がバトル場とベンチを選んで出せる", async ({
+/** 実際のポケカと同じく、両者が同時に置く。片方が置き終えても、もう片方は置き続けられる。 */
+test("対戦準備は、番を待たずに両座席がポケモンを置け、置き終えた側は相手を待つ", async ({
   browser,
   pageErrors,
 }) => {
-  const { a, b, seenA, seenB, close } = await pairBothChoosing(browser, pageErrors, "じゅんび");
-
-  const [first, second] = seenA()?.choice?.owner === seenA()?.viewer ? [a, b] : [b, a];
-  const seenSecond = second === a ? seenA : seenB;
-  const active = second.locator("#setup-active button").first();
-  await active.click();
-  await expect(active).toHaveAttribute("aria-pressed", "true");
-  const pickedId = await active.getAttribute("data-instance-id");
-  const pickedDefId = seenSecond()?.hand.find((card) => card.instanceId === pickedId)?.defId;
-  const benchable = await second.locator("#setup-bench button").count();
-  if (benchable > 0) await second.locator("#setup-bench button").first().click();
-  await second.locator("#setup-submit").click();
-
-  // 出した側は待ちになり、まだ選んでいる先攻もそのまま選べる。
-  await expect(second.locator("#setup")).toBeHidden();
-  await expect(second.locator("#move-prompt")).toBeVisible();
-  await expect(second.locator("#moves button")).toHaveCount(0);
-  await expect(second.locator("#moves .waiting")).toHaveCount(0);
-  await expect(first.locator("#setup")).toBeVisible();
-
-  await first.locator("#setup-active button").first().click();
-  await first.locator("#setup-submit").click();
-  await expect.poll(() => seenSecond()?.phase).not.toBe("setup");
-  expect(seenSecond()?.activeDefId).toBe(pickedDefId);
-  expect(seenSecond()?.benchCount).toBe(benchable > 0 ? 1 : 0);
-  for (const page of [a, b]) {
-    await expect(page.locator("#setup")).toBeHidden();
-    await expect(page.locator("#move-prompt")).toBeHidden();
-  }
-
-  await close();
-});
-
-test("「準備を終える」は返事が来るまで押せず、続けて押しても答えは 1 通だけ送る", async ({
-  browser,
-  pageErrors,
-}) => {
-  const room = `にどおし-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
   const seenA = lastSeen(a);
-  let seenB: Seen | null = null;
-  let setups = 0;
-  // 答えを送ってからの返事は止めておき、押せなくなっているかを返事の前に確かめる。
-  const hold: { queue: (() => void)[] | null } = { queue: null };
-  await b.routeWebSocket(/\/ws\?/, (client) => {
-    const server = client.connectToServer();
-    client.onMessage((raw) => {
-      if (JSON.parse(String(raw)).t === "setup") {
-        setups += 1;
-        hold.queue ??= [];
-      }
-      server.send(raw);
-    });
-    server.onMessage((raw) => {
-      const deliver = () => {
-        seenB = seenIn(JSON.parse(String(raw))) ?? seenB;
-        client.send(raw);
-      };
-      if (hold.queue === null) deliver();
-      else hold.queue.push(deliver);
-    });
+  const seenB = lastSeen(b);
+  await seatPair(a, b, `じゅんび-${Date.now()}`);
+  await untilPlacing(a, b, seenA);
+  await untilPlacing(b, a, seenB);
+
+  while (seenB()?.asked === "place") {
+    const before = seenB()?.stateVersion ?? -1;
+    expect(await playOne(b)).toBe(true);
+    await expect.poll(() => seenB()?.stateVersion ?? -1).toBeGreaterThan(before);
+  }
+  await expect(b.locator('#self [data-zone="active"] .card[data-def-id]')).toHaveCount(1);
+  await expect(b.locator("#moves button")).toHaveCount(0);
+  await expect(b.locator("#move-prompt")).not.toBeEmpty();
+  expect(seenA()?.asked).toBe("place");
+  await expect(a.locator("#moves button").first()).toBeVisible();
+
+  await finishSetup(a, b, seenA);
+  await expect.poll(() => seenB()?.setup).toBe(false);
+  // 置いたポケモンは、表にしても同じ場所にいる。
+  await expect(b.locator('#self [data-zone="active"] .card[data-def-id]')).toHaveCount(1);
+
+  await close();
+});
+
+for (const [turnPlayer, state] of [
+  [0, "their-choice"],
+  [1, "their-turn"],
+] as const) {
+  /** 手番のプレイヤーでない側が選ぶ局面（きぜつしたあとにバトル場へ出すポケモンなど）がある。 */
+  test(`相手が選んでいるあいだ、${turnPlayer === 0 ? "自分" : "相手"}の番なら ${state} と出す`, async ({
+    page,
+  }) => {
+    const sync = crowdedSync(5);
+    sync.view.turnPlayer = turnPlayer;
+    sync.view.pending = [{ player: 1, ask: { type: "promote" } }];
+    sync.legalMoves = null;
+    await openWith(page, sync);
+    await expect(page.locator("#moves .waiting")).toHaveAttribute("data-state", state);
   });
-  await seatPair(a, b, room);
-  await untilChoose(b, a, () => seenB, seenA);
-
-  await b.locator("#setup-active button").first().click();
-  await b.locator("#setup-submit").dblclick();
-  await expect(b.locator("#setup-submit")).toBeDisabled();
-  await expect.poll(() => setups).toBe(1);
-
-  const queued = hold.queue ?? [];
-  hold.queue = null;
-  for (const deliver of queued) deliver();
-  await expect(b.locator("#setup")).toBeHidden();
-  expect(setups).toBe(1);
-
-  await close();
-});
-
-test("自分の番の途中で相手が選んでいるあいだは、相手の番と出さない", async ({
-  browser,
-  pageErrors,
-}) => {
-  const room = `とちゅう-${Date.now()}`;
-  const [a, b, close] = await openPair(browser, pageErrors);
-  const seen = await relabelSetupAsMain(a);
-  await relabelSetupAsMain(b);
-  await seatPair(a, b, room);
-  await expect.poll(() => seen()?.choice?.kind).toBeDefined();
-
-  // どちらが先に選ぶかは引き直しで変わる（公式ルールガイド「G 対戦準備」5.b）ので、選択の持ち主で待つ。
-  while (seen()?.choice?.owner !== seen()?.turnPlayer) await advance(a, b, seen);
-  const [first, second] = seen()?.turnPlayer === seen()?.viewer ? [a, b] : [b, a];
-  await expect(second.locator("#moves .waiting")).toHaveAttribute("data-state", "their-turn");
-
-  // 準備のあいだ番は先攻のままで、後攻が選ぶ局面が来る。
-  while (seen()?.choice?.owner === seen()?.turnPlayer) await advance(a, b, seen);
-  expect(seen()?.choice).toBeDefined();
-  await expect(first.locator("#moves .waiting")).toHaveAttribute("data-state", "their-choice");
-
-  await close();
-});
+}
 
 /**
  * 相手が引き直したことは、相手に番が回る前に起きる。対戦ログに流れるだけだと、準備を選んでいるうちに
@@ -583,8 +435,9 @@ test("引き直しで見せた手札は、準備のあいだ開いた欄に並�
     server.onMessage((raw) => {
       const message = JSON.parse(String(raw));
       if (message.view !== undefined && Array.isArray(message.mulligans)) {
-        const shown = message.view.self.hand.map((card: { defId: string }) => card.defId);
-        message.mulligans = [{ player: 1 - message.view.viewer, cards: shown }];
+        const { view } = message as SyncMessage;
+        const shown = view.players[view.viewer as 0 | 1].hand!.map(({ def }) => def);
+        message.mulligans = [{ player: view.viewer === 0 ? 1 : 0, cards: shown }];
       }
       seenA.last = seenIn(message) ?? seenA.last;
       client.send(JSON.stringify(message));
@@ -599,7 +452,7 @@ test("引き直しで見せた手札は、準備のあいだ開いた欄に並�
   await expect(row).toHaveCount(1);
   await expect(row.locator(".card")).not.toHaveCount(0);
 
-  while (seenA.last?.phase === "setup") await advance(a, b, () => seenA.last);
+  await finishSetup(a, b, () => seenA.last);
   await expect(panel).toBeVisible();
   await expect(panel).not.toHaveAttribute("open", "");
 
@@ -668,7 +521,7 @@ test("コインを投げたイベントが届くと投げた数だけコイン�
   const room = `こいん-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
   // 盤面に合ったイベントを作るため、最後に届いた局面を覚えておき、それに載せて送る。
-  const held: { last: Record<string, any> | null; client: WebSocketRoute | null } = {
+  const held: { last: SyncMessage | DeltaMessage | null; client: WebSocketRoute | null } = {
     last: null,
     client: null,
   };
@@ -683,43 +536,31 @@ test("コインを投げたイベントが届くと投げた数だけコイン�
   });
   const seenA = lastSeen(a);
   await seatPair(a, b, room);
-  await expect.poll(() => seenA()?.phase).toBe("setup");
-  while (seenA()?.phase === "setup") await advance(a, b, seenA);
+  await finishSetup(a, b, seenA);
   // 負荷の高い実行では、`seenA` が対戦の始まった局面を見たときに、`held.last` がまだ準備の局面のことがあった。
   await expect.poll(() => held.last?.stateVersion === seenA()?.stateVersion).toBe(true);
 
   // 続けて届いたコインで入れ替わるところまで確かめるので、1 つずつ待たせずに一度に出す。
   await setMotion(a, false);
-  const view = held.last!.view;
-  const target = view.self.active.inPlayId as string;
-  const header = { seq: 0, turn: view.turn, window: { kind: "turn", player: view.turnPlayer } };
-  held.client!.send(
-    JSON.stringify({
-      ...held.last,
-      t: "delta",
-      events: [
-        {
-          ...header,
-          actor: view.viewer,
-          source: null,
-          kind: "coin-flipped",
-          player: view.viewer,
-          results: [true, false, true],
-        },
-        {
-          ...header,
-          actor: 1 - view.viewer,
-          source: null,
-          kind: "damage-dealt",
-          target,
-          amount: 30,
-          beforeDamage: 0,
-          afterDamage: 30,
-          cause: { kind: "damage-counter" },
-        },
-      ],
-    }),
-  );
+  const { view, stateVersion } = held.last!;
+  const self = view.viewer as 0 | 1;
+  const rival = self === 0 ? 1 : 0;
+  const send = (events: PlayerEvent[]) => {
+    const delta: DeltaMessage = { t: "delta", stateVersion, events, view, legalMoves: null };
+    held.client!.send(JSON.stringify(delta));
+  };
+  const flipped = (player: 0 | 1, heads: boolean): PlayerEvent => ({
+    type: "coinFlipped",
+    player,
+    heads,
+  });
+  const fieldNo = view.players[self].field.find(({ slot }) => slot === 0)!.fieldNo!;
+  send([
+    flipped(self, true),
+    flipped(self, false),
+    flipped(self, true),
+    { type: "damaged", player: self, fieldNo, amount: 30 },
+  ]);
 
   const coins = a.locator(".showcase .coin");
   await expect(coins).toHaveCount(3);
@@ -730,21 +571,13 @@ test("コインを投げたイベントが届くと投げた数だけコイン�
 
   // 次のコインが出たら入れ替える。続けて取ったサイドはログでも 1 行に畳む。
   const logged = await a.locator("#events li").count();
-  const opponent = 1 - view.viewer;
-  const coin = { ...header, actor: opponent, source: null, kind: "coin-flipped", player: opponent };
-  const prize = { ...header, actor: opponent, source: null, kind: "prize-taken-hidden" };
-  held.client!.send(
-    JSON.stringify({
-      ...held.last,
-      t: "delta",
-      events: [
-        ...Array.from({ length: 5 }, () => ({ ...coin, results: [false] })),
-        { ...prize, player: opponent, count: 2 },
-        { ...prize, player: opponent, count: 2 },
-      ],
-    }),
-  );
-  await expect(a.locator("#events li")).toHaveCount(logged + 6);
+  const taken: PlayerEvent = {
+    type: "prizeTaken",
+    player: rival,
+    moved: transfer("prizes", "hand", { owner: rival, at: [0] }),
+  };
+  send([flipped(rival, false), taken, taken]);
+  await expect(a.locator("#events li")).toHaveCount(logged + 2);
   await expect(coins).toHaveCount(1);
 
   await close();
@@ -758,9 +591,8 @@ test("名前の表が局面より遅れて届いたら、準備の候補の名�
   const room = `なまえ-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
   const seenA = lastSeen(a);
-  const seenB = lastSeen(b);
   await seatPair(a, b, room);
-  await untilChoose(a, b, seenA, seenB);
+  await untilPlacing(a, b, seenA);
 
   const names = gate();
   await a.route("**/api/cards", async (route) => {
@@ -768,7 +600,7 @@ test("名前の表が局面より遅れて届いたら、準備の候補の名�
     await route.continue();
   });
   await a.reload();
-  const candidate = a.locator("#setup-active button").first();
+  const candidate = a.locator("#moves button").first();
   await expect(candidate).toBeVisible();
   const before = await candidate.textContent();
   names.open();
@@ -1115,19 +947,8 @@ async function chooseFirst(a: Page, b: Page): Promise<void> {
     .toBe(true);
 }
 
-/**
- * どちらかの座席で 1 手ぶん局面を動かす。準備は両座席がそろってはじめて動くので、
- * 出せる座席がそろって出す。
- */
+/** どちらかの座席で 1 手ぶん局面を動かす。 */
 async function playEither(a: Page, b: Page): Promise<boolean> {
-  const setup = [];
-  for (const page of [a, b]) if (await page.locator("#setup-submit").isVisible()) setup.push(page);
-  if (setup.length > 0) {
-    for (const page of setup) await playOne(page);
-    // マリガンの追加ドローを答えていない座席は、まだ準備を出せない。それを答えれば局面が動く。
-    for (const page of [a, b]) if (!setup.includes(page)) await playOne(page);
-    return true;
-  }
   for (let attempt = 0; attempt < 6; attempt += 1) {
     if ((await playOne(a)) || (await playOne(b))) return true;
   }
@@ -1437,7 +1258,10 @@ test("タイマーが大きく遅れても、`ping` に答えている接続は�
 test("観戦中に切れたら、繋ぎ直して続きを映す", async ({ browser, pageErrors }) => {
   const room = `かんせんもどる-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
+  const seenA = lastSeen(a);
   await seatPair(a, b, room);
+  // 準備のあいだの手は、観戦者に見せるイベントを出さない。
+  await finishSetup(a, b, seenA);
   await expect(a.locator("#watch-link")).not.toHaveValue("");
   const link = await a.locator("#watch-link").inputValue();
 
@@ -1590,9 +1414,7 @@ test("自分のシェアのコミットがすり替えられていたら、合�
       const message = JSON.parse(String(raw));
       if (message.t === "ended") {
         message.seedShares[1] = forged;
-        message.seed = sha256(
-          `seed:${message.seedNonce}:${message.seedShares[0] ?? ""}:${forged}`,
-        ).slice(0, 32);
+        message.seed = sha256(`seed:${message.seedNonce}:${message.seedShares[0] ?? ""}:${forged}`);
       }
       client.send(JSON.stringify(message));
     });
@@ -1628,10 +1450,7 @@ test("相手のシェアが使われていなければ、そう出す", async ({
       const message = JSON.parse(String(raw));
       if (message.t === "ended") {
         message.seedShares[1] = null;
-        message.seed = sha256(`seed:${message.seedNonce}:${message.seedShares[0] ?? ""}:`).slice(
-          0,
-          32,
-        );
+        message.seed = sha256(`seed:${message.seedNonce}:${message.seedShares[0] ?? ""}:`);
       }
       client.send(JSON.stringify(message));
     });
@@ -1893,7 +1712,6 @@ test("画像を読めなかったカードは、名前の面で残る", async ({
   const room = `がぞうなし-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
   const seenA = lastSeen(a);
-  const seenB = lastSeen(b);
   const asked: string[] = [];
   await withCardImages(a, (route) => {
     asked.push(new URL(route.request().url()).pathname);
@@ -1905,8 +1723,7 @@ test("画像を読めなかったカードは、名前の面で残る", async ({
   await expect(a.locator("#join-status")).not.toBeEmpty();
   await join(b, room);
   await chooseFirst(a, b);
-  await expect.poll(() => seenA()?.phase).toBe("setup");
-  await expect.poll(() => seenB()?.phase).toBe("setup");
+  await expect.poll(() => seenA()?.setup).toBe(true);
 
   const hand = a.locator('#self [data-zone="hand"] .card');
   await expect(hand.first()).toBeVisible();
@@ -1917,10 +1734,8 @@ test("画像を読めなかったカードは、名前の面で残る", async ({
    * 盤面は 1 手ごとに描き直す。読めなかった画像を覚えていないと、公式が落ちているあいだ
    * 1 手ごとに全部のカードを頼み直す。準備が終わる手で相手の場が表になり、初めて出る画像は頼む。
    */
-  const events = a.locator("#events li");
-  const seen = await events.count();
-  expect(await playEither(a, b)).toBe(true);
-  await expect(events).not.toHaveCount(seen);
+  await finishSetup(a, b, seenA);
+  await expect(a.locator("#opponent .card[data-def-id]").first()).toBeVisible();
   expect(asked.length).toBeGreaterThan(0);
   expect(new Set(asked).size).toBe(asked.length);
 
@@ -2482,7 +2297,7 @@ function crowdedSync(handSize: number): SyncMessage {
   const stadium = pick((def) => def.kind === "stadium" && def.half === null);
 
   let serial = 100;
-  const next = (def: string): CardView => card(++serial, def);
+  const next = (def: string): CardView => cardOf(++serial, def);
   const crowded = (fieldNo: number, slot: number, damage: number, conditions: Condition[] = []) =>
     pokemon(fieldNo, slot, [basic, stage2].map(next), {
       attached: [energy, energy, energy, tool].map(next),
@@ -2502,8 +2317,8 @@ function crowdedSync(handSize: number): SyncMessage {
   const hand = Array.from({ length: handSize }, (_, index) =>
     next([basic, stage2, energy, tool, item][index % 5]!),
   );
-  const self = side({ ...piles(), hand, field: field(1, 120, "poisoned") });
-  const rival = side({ ...piles(), handCount: 30, field: field(11, 90, "asleep") });
+  const self = sideOf({ ...piles(), hand, field: field(1, 120, "poisoned") });
+  const rival = sideOf({ ...piles(), handCount: 30, field: field(11, 90, "asleep") });
   // 手札の同じカードはエンジンが 1 枚に畳むので、つける手はつける先の数だけ並ぶ。
   const first = (def: string): number => hand.find((each) => each.def === def)!.card;
   const targets = self.field.map(({ fieldNo }) => fieldNo!);
@@ -2512,7 +2327,7 @@ function crowdedSync(handSize: number): SyncMessage {
     matchId: "混んだ局面",
     seat: 0,
     stateVersion: 1,
-    view: view(0, [self, rival], {
+    view: viewOf(0, [self, rival], {
       turn: 9,
       stadium: next(stadium),
       pending: [{ player: 0, ask: { type: "main" } }],
@@ -2937,7 +2752,7 @@ test("効果でカードを選ぶあいだは、候補を盤面の上に大き�
   const hand = handOf(sync);
   const source = hand.find(({ def }) => def !== hand[0]!.def)!;
   // 使っている途中のトレーナーズが、効果の元になる。
-  selfOf(sync).using = [card(900, source.def)];
+  selfOf(sync).using = [cardOf(900, source.def)];
   asking(sync, { type: "choose", kind: "card", doneOk: true }, [
     { type: "chooseCard", card: hand[0]!.card },
     { type: "chooseCard", card: hand[2]!.card },
@@ -3248,10 +3063,10 @@ test("2 枚 1 組のスタジアムは、左右それぞれの半分の画像を
   const right = cards.find((def) => def.half === "second" && def.name === left.name)!;
   const sync = crowdedSync(5);
   sync.legalMoves = [{ type: "endTurn" }];
-  selfOf(sync).hand = [card(901, left.defId), card(902, right.defId)];
+  selfOf(sync).hand = [cardOf(901, left.defId), cardOf(902, right.defId)];
   // 右の半分から出しても、左の半分を左に並べる。
-  sync.view.stadium = card(903, right.defId);
-  sync.view.stadiumHalf = card(904, left.defId);
+  sync.view.stadium = cardOf(903, right.defId);
+  sync.view.stadiumHalf = cardOf(904, left.defId);
   // 公式の画像は 2 枚を横に並べた見開きの 1 枚で、左右の半分が同じ cardID を指す。
   // どちらの半分を切り出したかを色で見分けられるよう、左右を別の色で塗った見開きを返す。
   const spread =

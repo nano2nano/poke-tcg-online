@@ -17,7 +17,7 @@ function opened(shares: [string, string]) {
   const ended = {
     seedNonce,
     seedShares: shares,
-    seed: sha(`seed:${seedNonce}:${shares[0]}:${shares[1]}`).slice(0, 32),
+    seed: sha(`seed:${seedNonce}:${shares[0]}:${shares[1]}`),
   };
   return { seated, ended };
 }
@@ -31,7 +31,7 @@ describe("checkShuffle", () => {
   it("相手のシェアが差し替えられていたら合わない", async () => {
     const { seated, ended } = opened(["自分", "相手"]);
     // seed も差し替えた値から導き直す。合わないのは、相手のシェアとそのコミットだけになる。
-    const seed = sha(`seed:${ended.seedNonce}:自分:別の値`).slice(0, 32);
+    const seed = sha(`seed:${ended.seedNonce}:自分:別の値`);
     const swapped = { ...ended, seed, seedShares: ["自分", "別の値"] as [string, string] };
     expect((await checkShuffle(seated, swapped))[0]).toBe("mismatch");
   });
@@ -45,7 +45,7 @@ describe("checkShuffle", () => {
 
   it("自分のシェアが開かれなければ、シェアを覚えていない画面でもそう分ける", async () => {
     const { seated, ended } = opened(["自分", "相手"]);
-    const seed = sha(`seed:${ended.seedNonce}::相手`).slice(0, 32);
+    const seed = sha(`seed:${ended.seedNonce}::相手`);
     const dropped = { ...ended, seed, seedShares: [null, "相手"] as [null, string] };
     expect((await checkShuffle(seated, dropped))[0]).toBe("share-unused");
     const { seedShare: _, ...reentered } = seated;
@@ -54,7 +54,7 @@ describe("checkShuffle", () => {
 
   it("相手のシェアが開かれなければ、そう分ける", async () => {
     const { seated, ended } = opened(["自分", "相手"]);
-    const seed = sha(`seed:${ended.seedNonce}:自分:`).slice(0, 32);
+    const seed = sha(`seed:${ended.seedNonce}:自分:`);
     const late = { ...ended, seed, seedShares: ["自分", null] as [string, null] };
     expect((await checkShuffle(seated, late))[0]).toBe("opponent-share-unused");
   });

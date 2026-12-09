@@ -9,7 +9,7 @@
   "env": {
     "es2024": true
   },
-  "ignorePatterns": ["engine/**", "engine-rust/**", "wasm/**", "dist/**", "web/routeTree.gen.ts"],
+  "ignorePatterns": ["engine-rust/**", "wasm/**", "dist/**", "web/routeTree.gen.ts"],
   "rules": {
     // JSX の変換は React を import しなくてよい形（`web/tsconfig.json` の `jsx: "react-jsx"`）。
     "react/react-in-jsx-scope": "off",
@@ -51,7 +51,9 @@
       // Playwright の fixture の `use` を React の hook と取り違える。
       "files": ["e2e/**"],
       "rules": {
-        "react/rules-of-hooks": "off"
+        "react/rules-of-hooks": "off",
+        // テストのプロセスでエンジンの WASM を読む。vitest は `setupFiles` で読むが、Playwright には同じ口が無い。
+        "import/no-unassigned-import": ["error", { "allow": ["**/tests/setup-engine.js"] }]
       }
     }
   ]

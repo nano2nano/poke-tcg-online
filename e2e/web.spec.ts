@@ -433,7 +433,7 @@ test("規則を通らない保存したデッキを選ぶと、直すページ�
   const deckId = await saveDeckAs(page, "くみかけ", [{ defId: "組みかけ", count: 1 }]);
   await page.reload();
   // 規則を通らないデッキは、はじめからは選ばない。
-  await expect(page.locator("#deck-choice")).toHaveValue(/^preset:/);
+  await expect(page.locator("#deck-choice")).toHaveValue("sample");
   await page.locator("#deck-choice").selectOption(`saved:${deckId}`);
   await page.locator("#deck-note a").click();
   await expect(page).toHaveURL(new RegExp(`/decks/${deckId}$`));
@@ -462,11 +462,10 @@ test("前に選んだデッキが一覧に無ければ、ほかのデッキで�
     await route.fulfill({ json: { ok: false, code: "queue-full", errors: ["断った"] } });
   });
   await page.goto("/");
-  // AI と同じ表のデッキにする。サンプルデッキは AI が学んだことの無い相手になる。
-  await expect(page.locator("#deck-choice")).toHaveValue(/^preset:/);
+  await expect(page.locator("#deck-choice")).toHaveValue("sample");
   await page.click("#join-button");
   await expect(page.locator("#join-status")).toContainText("断った");
-  expect(sent).toEqual([expect.objectContaining({ deckPreset: expect.any(String) })]);
+  expect(sent).toEqual([expect.objectContaining({ deck: { cards: expect.any(Array) } })]);
 });
 
 test("保存したあとに一覧を読み直せなくても、組んでいる画面を閉じない", async ({ page }) => {
@@ -1223,7 +1222,7 @@ function loneActive(): View {
 }
 
 /** バトル場のポケモンがベンチへ下がった盤面。 */
-function benched(view: View): View {
+function activeBenched(view: View): View {
   const next = structuredClone(view);
   activeOf(next).slot = 1;
   return next;
@@ -1296,7 +1295,7 @@ test("ダメージの数字は、ポケモンが動き終えてからその位�
   const view = loneActive();
   const send = await seatWithEvents(page, view);
 
-  send([damageTo(view)], benched(view));
+  send([damageTo(view)], activeBenched(view));
   const pokemon = page.locator('#self [data-zone="bench"] .pokemon');
   await expect(pokemon).toHaveCount(1);
   await page.clock.runFor(20);
@@ -1342,7 +1341,7 @@ test("数字を待たせているあいだにポケモンが別の場所へ移�
   await expect(page.locator(".hit")).toBeHidden();
 
   // 次の局面でベンチへ下がると、ポケモンは別の要素に描き直される。
-  send([], benched(view));
+  send([], activeBenched(view));
   await page.clock.runFor(1_000);
   const [box, spot] = [
     await page.locator('#self [data-zone="bench"] .pokemon').boundingBox(),
@@ -1723,7 +1722,7 @@ test("手札のエネルギーをポケモンへ落とすと、つける手を�
   expect(played).toMatchObject({ type: "attachEnergy", target: move.target });
   // 同じカードが何枚あっても、指すのはどれか 1 枚をつける手である。
   const attached = "card" in played ? played.card : null;
-  expect(handOf(turn.view).find(({ card }) => card === attached)?.def).toBe(defId);
+  expect(handOf(turn.view).find((each) => each.card === attached)?.def).toBe(defId);
   await expect(target).not.toHaveAttribute("data-drop");
 });
 
@@ -1891,7 +1890,13 @@ test.describe("タッチ端末の座席", () => {
   test("カードを押してから落とせない先を押すと、放すだけで何も指さない", async ({ page }) => {
     const turn = firstTurn();
     const { index } = attaching(turn);
-    const { sent } = await mockSeat(page, turn.view, turn.moves);
+    // 盤面で先を選ばずに指せる手として、ワザを足しておく。
+    const attack: Move = {
+      type: "attack",
+      card: activeOf(turn.view).stack!.at(-1)!.card,
+      index: 0,
+    };
+    const { sent } = await mockSeat(page, turn.view, [...turn.moves, attack]);
     await page.goto("/");
     const card = page.locator('#self [data-zone="hand"] .card').nth(index);
 
