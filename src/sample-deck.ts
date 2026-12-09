@@ -8,9 +8,8 @@
  * 人が組んだデッキは `POST /api/join` が運ぶ。
  */
 
-import type { CardDef, CardDefId, DeckList } from "./engine.js";
-import { classifyDefId, entersPlayOnlyViaEffect, loadGeneratedCards } from "./engine.js";
-import { DECK_SIZE, SAME_NAME_LIMIT, validateDeck } from "./deck.js";
+import { catalog, type CardDefId, type CardEntry } from "./engine.js";
+import { DECK_SIZE, SAME_NAME_LIMIT, validateDeck, type DeckList } from "./deck.js";
 
 /** たねポケモンの種類数。残りは基本エネルギーで埋める。 */
 const BASIC_KINDS = 3;
@@ -27,17 +26,21 @@ let cached: DeckList | null = null;
 export function sampleDeck(): DeckList {
   if (cached !== null) return cached;
 
-  const defs = [...loadGeneratedCards()].sort((a, b) => (a.defId < b.defId ? -1 : 1));
+  const { cards: all, missing } = catalog();
+  const unusable = new Set(missing);
+  const defs = all
+    .filter((card) => card.standard && !unusable.has(card.defId))
+    .sort((a, b) => (a.defId < b.defId ? -1 : 1));
   // 同名の制限は名前で効くので、版違いを 2 枚拾うと 8 枚になって検査に落ちる。名前で重複を除く。
   const seen = new Set<string>();
   const basics = defs
     .filter((def) => {
-      if (!isPlayableBasic(def) || seen.has(def.name)) return false;
+      if (!isBasic(def) || seen.has(def.name)) return false;
       seen.add(def.name);
       return true;
     })
     .slice(0, BASIC_KINDS);
-  const energy = defs.find(isBasicEnergy);
+  const energy = defs.find((def) => def.kind === "basicEnergy");
 
   if (basics.length < BASIC_KINDS || energy === undefined) {
     throw new Error("サンプルデッキを組めるだけのカードが登録されていない");
@@ -58,16 +61,6 @@ export function sampleDeck(): DeckList {
   return deck;
 }
 
-/** 手札から普通に出せるたねポケモン。効果でしか場に出ないカードは避ける。 */
-function isPlayableBasic(def: CardDef): boolean {
-  return (
-    def.kind === "pokemon" &&
-    def.evolutionStage === "basic" &&
-    !entersPlayOnlyViaEffect(def.defId) &&
-    classifyDefId(def.defId) === "implemented"
-  );
-}
-
-function isBasicEnergy(def: CardDef): boolean {
-  return def.kind === "energy" && def.basic && classifyDefId(def.defId) === "implemented";
+function isBasic(card: CardEntry): boolean {
+  return card.kind === "pokemon" && card.pokemon.stage === "basic";
 }

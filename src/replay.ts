@@ -2,13 +2,10 @@
  * 対局ログの再生と検証（`docs/spec/battle-server.md` 6.4 節）。
  *
  * **これはログの健全性の検査であると同時に、エンジンの検査である。**
- * 人間の対局は、一様ランダムの自己対戦が踏まない筋を踏む。エンジン側
- * `docs/roadmap-engine-completion.md` が「未知の誤りを測る手立て」として並べているものに、
- * 実際の対戦という標本が 1 つ加わる。
+ * 人間の対局は、一様ランダムの自己対戦が踏まない筋を踏む。
  */
 
-import { applyMove, legalMoves, movesEqual } from "./engine.js";
-import type { GameOutcome, GameState } from "./engine.js";
+import { ApplyError, type Game, type GameOutcome } from "./engine.js";
 import {
   commitSeed,
   commitShare,
@@ -20,11 +17,10 @@ import { startGame } from "./match.js";
 
 type ReplayFailure =
   | { kind: "schema-too-old"; recorded: number; oldest: number }
-  | { kind: "card-data-mismatch"; expected: string; actual: string }
+  | { kind: "card-table-mismatch"; expected: string; actual: string }
   | { kind: "seed-commitment" }
   | { kind: "choice-set-mismatch"; index: number; expected: number; actual: number }
   | { kind: "illegal-move"; index: number; message: string }
-  | { kind: "no-move-available"; index: number }
   | { kind: "outcome-mismatch"; expected: GameOutcome | null; actual: GameOutcome | null }
   | { kind: "threw"; index: number; message: string };
 
@@ -35,7 +31,7 @@ export interface ReplayResult {
    * **再生を始めなかったときは null。** 断った記録から局面を作って返すと、一度も
    * 存在しなかった盤面を「途中まで」として渡すことになる。
    */
-  state: GameState | null;
+  game: Game | null;
   /** 実際に適用できた手の数。 */
   applied: number;
   failures: ReplayFailure[];
@@ -43,82 +39,59 @@ export interface ReplayResult {
   engineCommitDiffers: boolean;
 }
 
-export interface ReplayOptions {
-  /** 今のエンジンの指紋。渡さないと同一性の検査を省く。 */
-  fingerprint?: { commit: string; cardDataSha256: string };
-  /** 全局面へ掛ける追加の検査。自己対戦の不変条件を渡す使い方を想定する。 */
-  inspect?: (state: GameState, index: number) => void;
-}
+/** 今のエンジンの指紋。渡さないと同一性の検査を省く。 */
+export type ReplayFingerprint = { commit: string; cardTable: string };
 
 /**
- * ログ 1 行を再生する。確かめるのは 6.4 節の 4 つである。
+ * ログ 1 行を再生する。確かめるのは 6.4 節の 3 つである。
  *
- * 1. すべての手が、その時点の `legalMoves` に含まれる。
+ * 1. すべての手が、その時点の選べる行動に含まれる。
  * 2. 終端の `outcome` がログの `outcome` と一致する。
- * 3. 呼び出し側が渡した検査が全局面で成り立つ。
- * 4. 各手の合法手の数・選ばれた位置が、記録と一致する。
+ * 3. 各手の選べる行動の数・選ばれた位置が、記録と一致する。
  *
- * 1 だけでは、合法手の集合そのものが変わった再生を止められない。4 がそれを見る。
+ * 1 だけでは、選べる行動の集合そのものが変わった再生を止められない。3 がそれを見る。
  *
  * 再生を始める前に 2 つ断る。版が古すぎる記録（`OLDEST_REPLAYABLE_SCHEMA_VERSION`）と、
- * `cardDataSha256` が食い違う記録である。`commit` の不一致は警告にとどめる。
+ * カードの表の指紋が食い違う記録である。`commit` の不一致は警告にとどめる。
  * 分ける理由は 6.3 節にある。
  */
-export function replay(record: MatchRecord, options: ReplayOptions = {}): ReplayResult {
-  const failures: ReplayFailure[] = [];
-  /**
-   * **種の読み方が変わった版より前は、再生を始めない**（`OLDEST_REPLAYABLE_SCHEMA_VERSION`）。
-   * 走らせても 0 手目から止まるが、出てくるのは「エンジンが変わった」という誤った読みである。
-   * 欠けている版番号も断る側へ倒す。`undefined < 3` は false なので、大小では素通りする。
-   */
+export function replay(record: MatchRecord, fingerprint?: ReplayFingerprint): ReplayResult {
+  const refused = (failure: ReplayFailure): ReplayResult => ({
+    game: null,
+    applied: 0,
+    failures: [failure],
+    engineCommitDiffers: false,
+  });
+  // 欠けている版番号も断る側へ倒す。`undefined < 5` は false なので、大小では素通りする。
   if (!(record.schemaVersion >= OLDEST_REPLAYABLE_SCHEMA_VERSION)) {
-    return {
-      state: null,
-      applied: 0,
-      failures: [
-        {
-          kind: "schema-too-old",
-          recorded: record.schemaVersion,
-          oldest: OLDEST_REPLAYABLE_SCHEMA_VERSION,
-        },
-      ],
-      engineCommitDiffers: false,
-    };
+    return refused({
+      kind: "schema-too-old",
+      recorded: record.schemaVersion,
+      oldest: OLDEST_REPLAYABLE_SCHEMA_VERSION,
+    });
   }
-  const expectedCardData = options.fingerprint?.cardDataSha256;
-  if (expectedCardData !== undefined && expectedCardData !== record.engine.cardDataSha256) {
-    return {
-      state: null,
-      applied: 0,
-      failures: [
-        {
-          kind: "card-data-mismatch",
-          expected: record.engine.cardDataSha256,
-          actual: expectedCardData,
-        },
-      ],
-      engineCommitDiffers: false,
-    };
+  if (fingerprint !== undefined && fingerprint.cardTable !== record.engine.cardTable) {
+    return refused({
+      kind: "card-table-mismatch",
+      expected: record.engine.cardTable,
+      actual: fingerprint.cardTable,
+    });
   }
 
+  const failures: ReplayFailure[] = [];
   if (!seedCommitmentHolds(record)) failures.push({ kind: "seed-commitment" });
 
-  let result = startGame(record.seed, record.decks, record.firstPlayer);
-  options.inspect?.(result.state, 0);
-
+  const game = startGame(record.seed, record.decks, record.firstPlayer);
   let applied = 0;
   for (const [index, logged] of record.moves.entries()) {
-    const legal = legalMoves(result.state);
-    if (legal.length === 0) {
-      failures.push({ kind: "no-move-available", index });
-      break;
-    }
-    const chosen = legal.findIndex((candidate) => movesEqual(candidate, logged.move));
+    const legal = game.legalMoves(logged.seat);
+    const wanted = JSON.stringify(logged.move);
+    const chosen = legal.findIndex((candidate) => JSON.stringify(candidate) === wanted);
     if (chosen < 0) {
       failures.push({
         kind: "illegal-move",
         index,
-        message: `${logged.move.type} がこの局面の合法手に無い`,
+        message: `${logged.move.type} がこの局面の選べる行動に無い`,
       });
       break;
     }
@@ -139,34 +112,42 @@ export function replay(record: MatchRecord, options: ReplayOptions = {}): Replay
       });
     }
     try {
-      result = applyMove(result.state, logged.move);
+      game.apply(logged.seat, logged.move);
     } catch (error) {
       failures.push({ kind: "threw", index, message: (error as Error).message });
       break;
     }
     applied += 1;
-    try {
-      options.inspect?.(result.state, index + 1);
-    } catch (error) {
-      failures.push({ kind: "threw", index: index + 1, message: (error as Error).message });
-      break;
-    }
   }
 
   if (applied === record.moves.length) {
-    const actual = result.state.outcome;
+    concedeAsRecorded(game, record);
+    const actual = game.view("spectator").outcome;
     if (!outcomesEqual(actual, record.outcome)) {
       failures.push({ kind: "outcome-mismatch", expected: record.outcome, actual });
     }
   }
 
   return {
-    state: result.state,
+    game,
     applied,
     failures,
-    engineCommitDiffers:
-      options.fingerprint !== undefined && options.fingerprint.commit !== record.engine.commit,
+    engineCommitDiffers: fingerprint !== undefined && fingerprint.commit !== record.engine.commit,
   };
+}
+
+/**
+ * 投了か放置で終わった記録なら、負けた座席に負けを認めさせる。どちらも手の列には入らず、
+ * `matchResult` だけが持つ。手の列だけで対戦が終わっていれば何もしない。
+ */
+export function concedeAsRecorded(game: Game, record: MatchRecord): void {
+  const result = record.matchResult;
+  if (result.kind === "normal") return;
+  try {
+    game.concede(result.kind === "concede" ? result.conceded : result.timedOut);
+  } catch (error) {
+    if (!(error instanceof ApplyError) || error.rejection !== "game-over") throw error;
+  }
 }
 
 /**

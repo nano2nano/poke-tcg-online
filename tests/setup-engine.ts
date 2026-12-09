@@ -1,6 +1,7 @@
-/** テストのプロセスごとに、ビルドした WASM（`npm run engine:build`）を読んでエンジンを使えるようにする。 */
+/** テストのプロセスごとに、ビルドした WASM を読んでエンジンを使えるようにする。 */
 
 import { readFileSync } from "node:fs";
-import { initEngine } from "../src/rust-engine.js";
+import { initEngine } from "../src/engine.js";
+import { ENGINE_WASM_PATH } from "../tools/engine-identity.js";
 
-initEngine(readFileSync(new URL("../wasm/pkg/ptcg_wasm_bg.wasm", import.meta.url)));
+initEngine(readFileSync(ENGINE_WASM_PATH));

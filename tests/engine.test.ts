@@ -13,7 +13,7 @@ import {
   type GameConfig,
   type Move,
   type Player,
-} from "../src/rust-engine.js";
+} from "../src/engine.js";
 
 /** 0 以上 `n` 未満の整数を、同じ種から同じ順で返す。 */
 function randomOf(seed: number): (n: number) => number {

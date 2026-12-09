@@ -7,53 +7,22 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const ENGINE = join(dirname(fileURLToPath(import.meta.url)), "..", "engine");
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const ENGINE = join(ROOT, "engine-rust");
 
-/** エンジンが実行時に読む正規カードデータ。Worker にはこの中身をそのまま埋め込む。 */
-export const CARD_DATA_PATH = join(ENGINE, "data", "cards.generated.json");
-
-export interface EngineIdentity {
-  /** submodule が指す commit。commit していない変更があれば末尾に `-dirty` を付ける。取れなければ "unknown"。 */
-  commit: string;
-  cardDataSha256: string;
-  /** ハッシュを取った中身そのもの。Worker に埋め込むのはこれで、別に読み直さない。 */
-  cardDataText: string;
-}
-
-export function engineIdentity(): EngineIdentity {
-  /**
-   * **改行を LF にそろえてからハッシュを取る。** Windows で `core.autocrlf` を有効にして取ると、
-   * submodule のファイルは CRLF で置かれる。そのまま取ると、同じカードデータなのに
-   * ハッシュが変わり、ほかの環境で指した対戦がすべて「カードデータが違う」で読み返せなくなる。
-   * JSON の文字列は生の改行を持てないので、そろえても中身は変わらない。
-   */
-  const cardDataText = readFileSync(CARD_DATA_PATH, "utf8").replace(/\r\n/g, "\n");
-  return {
-    commit: commitOf(),
-    cardDataSha256: createHash("sha256").update(cardDataText).digest("hex"),
-    cardDataText,
-  };
-}
+/** `npm run engine:build` が作る WASM。Node で動くテストと道具はこれを読んでエンジンを用意する。 */
+export const ENGINE_WASM_PATH = join(ROOT, "wasm", "pkg", "ptcg_wasm_bg.wasm");
 
 /**
- * カードデータにある公式の cardID をすべて返す。画像の転送（仕様 3.7 節）が、頼まれた cardID が
- * カードの表にあるかを見るのに使う。Worker はカードデータを解析せずに済むよう、ビルドのときに埋め込む。
+ * submodule が指す commit。取れなければ "unknown"。
+ *
+ * commit していない変更があれば末尾に `-dirty` を付ける。`npm run deploy` の検査を通さずにビルドしても、
+ * 手を入れたエンジンで指した記録が手を入れる前の commit を名乗らないようにする。
  */
-export function cardIdsOf(cardDataText: string): string[] {
-  const defs = JSON.parse(cardDataText) as { prints: { cardID: string }[] }[];
-  return [...new Set(defs.flatMap((def) => def.prints.map((print) => print.cardID)))];
-}
-
-/**
- * `npm run deploy` の検査を通さずにビルドしても、手を入れたエンジンで指した記録が
- * 手を入れる前の commit を名乗らないようにする。
- */
-function commitOf(): string {
+export function engineCommit(): string {
   const head = git("rev-parse", "HEAD");
   if (head === null) return "unknown";
   return engineHasLocalChanges() ? `${head}-dirty` : head;

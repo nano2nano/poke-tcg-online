@@ -9,7 +9,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { DeckList, Player } from "./engine.js";
+import type { Player } from "./engine.js";
+import type { DeckList } from "./deck.js";
 import { describeViolation, validateDeck } from "./deck.js";
 import { botsOnly, NO_BOTS, type BotSeats, type SeatInfo } from "./match.js";
 import { MatchRegistry, newToken } from "./registry.js";
@@ -161,16 +162,8 @@ export class Lobby {
   private readonly queue: Ticket[] = [];
   /** マッチングが成立した人の座席。本人が引き換えに来るまで置く。 */
   private readonly seated = new Map<string, Seated>();
-  /**
-   * AI の重みを読んでいる途中のプレイヤー。読み込みは待つので、そのあいだに同じ人の要求が
-   * いくつ来ても「続いている対戦」はまだ無い。これが無いと、1 人で読み込みの列に何本でも並べられ、
-   * ほかの人の読み込みがそのぶん待たされる。
-   */
-  private readonly botJoining = new Set<string>();
   /** AI どうしの対戦を立てたプレイヤー → その対戦の観戦トークン。1 人 1 局に絞るためだけに持つ。 */
   private readonly botWatches = new Map<string, string>();
-  /** AI どうしの対戦の重みを読んでいる途中のプレイヤー。`botJoining` と同じ理由で持つ。 */
-  private readonly watchPreparing = new Set<string>();
 
   constructor(
     private readonly registry: MatchRegistry,
@@ -262,11 +255,10 @@ export class Lobby {
     // 待っているものは降ろす。AI と指しているあいだに、キューで当たった人との対戦が始まらないようにする。
     this.dropWaiting(account.playerId);
 
-    // レーティングはメモリから読み直す。`known` を引いてから重みを読み終えるまでに、別の対戦が決着していることがある。
     const human: SeatInfo = {
       playerId: account.playerId,
       displayName: account.displayName,
-      rating: this.accounts.byPlayerId(account.playerId)?.rating ?? account.rating,
+      rating: account.rating,
     };
     const botSeat = botSeatInfo(bot);
     // AI は座席 1 に座る。先攻は seed が決めるので、この順は有利不利を生まない。
@@ -284,12 +276,12 @@ export class Lobby {
   }
 
   /**
-   * AI との対戦を断る理由。無ければ null。呼び手は重みを読む前に一度これを通す（読み込みは Durable Object を止める）。
+   * AI との対戦を断る理由。無ければ null。
    *
-   * **AI との対戦は 1 人 1 局までにする。** AI の座席は重みを抱え、放っておかれた対戦も
-   * 時間切れになるまでメモリに残る。何局でも開けると、1 人で Durable Object のメモリを埋められる。
+   * AI との対戦は 1 人 1 局までにする。放っておかれた対戦も時間切れになるまでメモリに残るので、
+   * 何局でも開けると、1 人で Durable Object のメモリを埋められる。
    */
-  refuseBot(request: BotJoinRequest, known: Account | null, botDeck: DeckList): JoinOutcome | null {
+  private refuseBot(request: BotJoinRequest, known: Account | null, botDeck: DeckList): JoinOutcome | null {
     if (known === null) return accountMissing();
     const live = this.refuseLive(known.playerId);
     if (live !== null) return live;
@@ -305,7 +297,6 @@ export class Lobby {
    *
    * 席が決まってから引き換えに来るまでに入り直すと、降ろす待ちのチケットが無いので、断らなければ 2 局目が始まる。
    * 席を返さないと、画面を失った人は座席トークンを持たず、その対戦が時間切れになるまで次を始められない。
-   * AI の重みを読んでいる途中もまだ席は無いが断る。読み終えたときに、あとから始まった対戦と重なる。
    */
   private refuseLive(playerId: string): JoinOutcome | null {
     const live = this.registry.liveSeatOf(playerId);
@@ -317,9 +308,6 @@ export class Lobby {
         errors: [bot ? "終わっていない AI との対戦がある。" : "終わっていない対戦がある。"],
         seat,
       };
-    }
-    if (this.botJoining.has(playerId)) {
-      return { ok: false, code: BOT_MATCH_LIVE, errors: ["AI との対戦を用意している途中である。"] };
     }
     return null;
   }
@@ -345,8 +333,8 @@ export class Lobby {
     return { ok: true, spectatorToken };
   }
 
-  /** AI どうしの対戦を断る理由。無ければ null。`refuseBot` と同じく、重みを読む前に一度通す。 */
-  refuseWatch(known: Account | null, decks: [DeckList, DeckList]): WatchOutcome | null {
+  /** AI どうしの対戦を断る理由。無ければ null。 */
+  private refuseWatch(known: Account | null, decks: [DeckList, DeckList]): WatchOutcome | null {
     if (known === null) return accountMissing();
     const live = this.botWatches.get(known.playerId);
     if (live !== undefined) {
@@ -360,13 +348,6 @@ export class Lobby {
       }
       this.botWatches.delete(known.playerId);
     }
-    if (this.watchPreparing.has(known.playerId)) {
-      return {
-        ok: false,
-        code: BOT_WATCH_LIVE,
-        errors: ["AI どうしの対戦を用意している途中である。"],
-      };
-    }
     if (this.registry.live().filter(botsOnly).length >= BOT_WATCH_LIMIT) {
       return {
         ok: false,
@@ -377,24 +358,6 @@ export class Lobby {
     return (
       deckRefusal(decks[0], "1 人目の AI のデッキ") ?? deckRefusal(decks[1], "2 人目の AI のデッキ")
     );
-  }
-
-  /** 重みを読むあいだ、同じプレイヤーの次の AI どうしの対戦を断る。`finally` で必ず外すこと。 */
-  holdWatch(playerId: string): void {
-    this.watchPreparing.add(playerId);
-  }
-
-  releaseWatch(playerId: string): void {
-    this.watchPreparing.delete(playerId);
-  }
-
-  /** 重みを読むあいだ、同じプレイヤーの次の要求を断る。`finally` で必ず外すこと。 */
-  holdBotJoin(playerId: string): void {
-    this.botJoining.add(playerId);
-  }
-
-  releaseBotJoin(playerId: string): void {
-    this.botJoining.delete(playerId);
   }
 
   /**

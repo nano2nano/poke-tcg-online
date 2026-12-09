@@ -6,13 +6,14 @@
 mod json;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use ptcg_cards::{Cards, STANDARD};
 use ptcg_core::derived::derived;
 use ptcg_core::{
     ApplyError, Cx, Decision, DeckList, Event, GameConfig, GameState, Move, MoveList, Player,
-    Viewer, apply, apply_listed, decision, legal_moves, new_game, project_event, view,
+    Viewer, abort, apply, apply_listed, decision, legal_moves, new_game, project_event, view,
 };
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
@@ -107,11 +108,23 @@ pub fn catalog_json() -> Result<String, String> {
     let table = &cards().table;
     let standard = table.regulation(STANDARD).ok_or("スタンダードが表に無い")?;
     let all = ptcg_data::cards().map_err(|e| e.to_string())?;
+    // 収録（公式の cardID、セット、番号）はルールに効かないので、エンジンの定義には無い。カードデータから直に引く。
+    let raw: Vec<Value> = serde_json::from_str(ptcg_data::CARDS_JSON).map_err(|e| e.to_string())?;
+    let prints: HashMap<&str, &Value> = raw
+        .iter()
+        .filter_map(|c| Some((c.get("defId")?.as_str()?, c.get("prints")?)))
+        .collect();
     let entries: Vec<Value> = all
         .iter()
         // 表に無い定義は、効果をまだ書けていないカードで、対戦に使えない。
         .filter_map(|c| table.lookup(&c.def.id).map(|ix| (c, ix)))
-        .map(|(c, ix)| json::catalog_entry(c, table.allowed(standard, ix)))
+        .map(|(c, ix)| {
+            let mut entry = json::catalog_entry(c, table.allowed(standard, ix));
+            entry["prints"] = prints
+                .get(c.def.id.as_str())
+                .map_or(json!([]), |&p| p.clone());
+            entry
+        })
         .collect();
     Ok(json!({
         // 64 ビットの整数は JavaScript の数に収まらないので、16 進の文字列で渡す。
@@ -137,6 +150,16 @@ impl Session {
             .with_borrow_mut(|cx| new_game(cx, &cfg, &mut events))
             .map_err(|e| e.to_string())?;
         Ok(Session { state, events })
+    }
+
+    /// いまの盤面の写し。リプレイが、途中の盤面を覚えておくのに使う。
+    #[must_use]
+    pub fn fork(&self) -> Session {
+        let state = self.state.clone();
+        Session {
+            state,
+            events: self.events.clone(),
+        }
     }
 
     pub fn decision(&self) -> String {
@@ -199,6 +222,15 @@ impl Session {
         Ok(())
     }
 
+    /// 内部エラーで進められなくなった対戦を、勝者なしで打ち切る。
+    pub fn abort(&mut self) -> Result<(), String> {
+        let mut events = Vec::new();
+        CX.with_borrow_mut(|cx| abort(cx, &mut self.state, &mut events))
+            .map_err(|e| reason(&e))?;
+        self.events = events;
+        Ok(())
+    }
+
     pub fn view(&self, who: u8) -> Result<String, String> {
         let who = viewer_of(who)?;
         let table = &cards().table;
@@ -248,6 +280,11 @@ impl Game {
         js(Session::start(config)).map(Game)
     }
 
+    #[must_use]
+    pub fn fork(&self) -> Game {
+        Game(self.0.fork())
+    }
+
     pub fn decision(&self) -> String {
         self.0.decision()
     }
@@ -263,6 +300,10 @@ impl Game {
 
     pub fn concede(&mut self, who: u8) -> Result<(), JsError> {
         js(self.0.concede(who))
+    }
+
+    pub fn abort(&mut self) -> Result<(), JsError> {
+        js(self.0.abort())
     }
 
     pub fn view(&self, who: u8) -> Result<String, JsError> {

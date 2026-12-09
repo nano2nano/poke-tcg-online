@@ -9,26 +9,17 @@
  * `eventsFor` / `legalMovesFor` を通さない経路をここに作らない（1 節の S-2）。
  */
 
-import { opponent, type DomainEvent, type Move, type Player, type PlayerView } from "./engine.js";
+import type { Move, Player, View } from "./engine.js";
 import {
-  answerDestinationsFor,
-  attacksFor,
-  botCandidates,
-  botExtrasFor,
-  botKnowledgeFor,
   abandon,
   botsOnly,
   concede,
-  deckPlacementFor,
+  deciders,
   engineOutcome,
   eventsFor,
   legalMovesFor,
-  revealedCardsFor,
-  setupViewFor,
-  spectatorViewFor,
+  opponent,
   submitMove,
-  submitSetup,
-  toMove,
   viewFor,
   type Match,
 } from "./match.js";
@@ -289,7 +280,6 @@ export class MatchHub {
       case "shown":
         return;
       case "move":
-      case "setup":
       case "turn-order":
       case "concede":
         send(socket, { t: "error", message: "観戦している接続からは指せない" });
@@ -328,7 +318,6 @@ export class MatchHub {
         return;
       }
       case "move":
-      case "setup":
       case "concede":
         send(socket, { t: "error", message: "対戦はまだ始まっていない" });
         return;
@@ -363,7 +352,7 @@ export class MatchHub {
         /**
          * **手の形を見るのはエンジンである。** `clientMessageSchema` が見るのは封筒までで、
          * ここへ来る `move` は「object である」しか分かっていない。`submitMove` は
-         * `legalMoves` と構造ごと突き合わせてから適用するので、合法手と 1 欄でも違えば
+         * 選べる行動と構造ごと突き合わせてから適用するので、1 欄でも違えば
          * `illegal-move` で落ちる。型を合わせるためだけの変換をここに置く。
          */
         const outcome = submitMove(
@@ -380,20 +369,7 @@ export class MatchHub {
           if (outcome.reason === "stale-version") send(socket, this.syncFor(match, seat));
           return;
         }
-        this.broadcastDelta(match, outcome.events);
-        if (match.result !== null) this.endMatch(match);
-        return;
-      }
-      case "setup": {
-        const outcome = submitSetup(match, seat, message.active, message.bench, this.now());
-        if (!outcome.ok) {
-          send(socket, { t: "reject", reason: outcome.reason, stateVersion: match.version });
-          send(socket, this.syncFor(match, seat));
-          return;
-        }
-        // 順番が来ていなければ局面は動かない。変わったのは出した座席の画面だけである。
-        if (outcome.events.length === 0) send(socket, this.syncFor(match, seat));
-        else this.broadcastDelta(match, outcome.events);
+        this.broadcastDelta(match);
         if (match.result !== null) this.endMatch(match);
         return;
       }
@@ -434,9 +410,9 @@ export class MatchHub {
    * 局面を送った直後に呼ぶので、ここへ来た時点の画面はまだ見せ終えていない。
    */
   private driveBot(match: Match, afterShown = false): void {
-    const seat = toMove(match);
-    const bot = seat === null ? null : match.bots[seat];
-    if (seat === null || bot === null || this.botTimers.has(match.matchId)) return;
+    const seat = deciders(match).find((each) => match.bots[each] !== null);
+    const bot = seat === undefined ? null : match.bots[seat];
+    if (seat === undefined || bot == null || this.botTimers.has(match.matchId)) return;
     // 座席の接続を持つのは人の座席だけである。
     const seats = this.sockets.get(match.matchId)?.values() ?? [];
     const awaitingShown = !afterShown && [...seats].some((socket) => this.showing.has(socket));
@@ -490,14 +466,7 @@ export class MatchHub {
     if (legal === null) return;
     let move: Move | undefined;
     try {
-      const view = viewFor(match, seat);
-      const candidates = botCandidates(match, legal);
-      move =
-        candidates[
-          bot.choose(view, candidates, botKnowledgeFor(match, view), () =>
-            botExtrasFor(match, seat, view),
-          )
-        ];
+      move = legal[bot.choose(viewFor(match, seat), legal)];
     } catch (error) {
       console.error(
         `AI ${bot.identity.name} が手を選べなかった。投了で終える（${match.matchId}）:`,
@@ -514,7 +483,7 @@ export class MatchHub {
       this.botResigns(match, seat);
       return;
     }
-    this.broadcastDelta(match, outcome.events, { seat, move });
+    this.broadcastDelta(match, { seat, move });
     if (match.result !== null) this.endMatch(match);
   }
 
@@ -560,7 +529,7 @@ export class MatchHub {
             t: "spectator-ended",
             matchResult: match.result,
             outcome: engineOutcome(match),
-            view: spectatorViewFor(match),
+            view: viewFor(match, "spectator"),
             ...this.openViews(match),
           });
     for (const socket of watching) {
@@ -598,8 +567,8 @@ export class MatchHub {
       );
     }
     for (const match of registry.live()) {
-      const seat = toMove(match);
-      if (seat === null || !this.abandoned(match, seat)) continue;
+      const seat = deciders(match).find((each) => this.abandoned(match, each));
+      if (seat === undefined) continue;
       try {
         if (abandon(match, seat, this.now())) this.endMatch(match);
       } catch (error) {
@@ -615,7 +584,7 @@ export class MatchHub {
    * 相手が長く考えたあとで番が来たとたんに負ける。AI の座席は接続を持たないが、離れてもいない。
    */
   private abandoned(match: Match, seat: Player): boolean {
-    const sinceMs = match.turnStartedAtMs;
+    const sinceMs = match.thinkingSinceMs[seat];
     if (this.now() - sinceMs >= IDLE_LIMIT_MS) return true;
     if (match.bots[seat] !== null || this.sockets.get(match.matchId)?.has(seat) === true) {
       return false;
@@ -625,21 +594,17 @@ export class MatchHub {
   }
 
   /** `moved` は AI どうしの対戦で、いま指された手である。観戦者にはその対戦でだけ見せる（7.4 節）。 */
-  private broadcastDelta(
-    match: Match,
-    events: DomainEvent[],
-    moved: { seat: Player; move: Move } | null = null,
-  ): void {
+  private broadcastDelta(match: Match, moved: { seat: Player; move: Move } | null = null): void {
     const perMatch = this.sockets.get(match.matchId);
     for (const seat of [0, 1] as Player[]) {
       const socket = perMatch?.get(seat);
-      if (socket !== undefined) send(socket, this.deltaFor(match, seat, events));
+      if (socket !== undefined) send(socket, this.deltaFor(match, seat));
     }
     this.driveBot(match);
     const watching = this.spectators.get(match.matchId);
     if (watching === undefined) return;
     // 観戦者はみな同じ値を受けるので、組み立ても JSON にするのも 1 度で足りる。
-    const delta = serialize(this.spectatorDeltaFor(match, events, moved));
+    const delta = serialize(this.spectatorDeltaFor(match, moved));
     for (const socket of watching) socket.send(delta);
   }
 
@@ -651,35 +616,24 @@ export class MatchHub {
       stateVersion: match.version,
       view: viewFor(match, seat),
       legalMoves: legalMovesFor(match, seat),
-      setup: setupViewFor(match, seat),
-      deckPlacement: deckPlacementFor(match, seat),
-      answerDestinations: answerDestinationsFor(match, seat),
-      revealedCards: revealedCardsFor(match, seat),
-      attacks: attacksFor(match, seat),
       mulligans: match.mulligans,
       firstPlayer: match.firstPlayer,
       toss: match.tossWinner,
-      toMove: toMove(match),
       seedCommit: match.seedCommitment.commit,
       spectatorToken: match.spectatorToken,
     };
   }
 
-  private deltaFor(match: Match, seat: Player, events: DomainEvent[]): DeltaMessage {
+  private deltaFor(match: Match, seat: Player): DeltaMessage {
+    const view = viewFor(match, seat);
     return {
       t: "delta",
       stateVersion: match.version,
-      events: eventsFor(events, seat),
-      view: viewFor(match, seat),
+      events: eventsFor(match, seat),
+      view,
       legalMoves: legalMovesFor(match, seat),
-      setup: setupViewFor(match, seat),
-      deckPlacement: deckPlacementFor(match, seat),
-      answerDestinations: answerDestinationsFor(match, seat),
-      revealedCards: revealedCardsFor(match, seat),
-      attacks: attacksFor(match, seat),
       // マリガンは準備の中でしか起きないので、対戦が始まったあとは送り直さない。
-      ...(match.state.phase === "setup" ? { mulligans: match.mulligans } : {}),
-      toMove: toMove(match),
+      ...(view.setup ? { mulligans: match.mulligans } : {}),
     };
   }
 
@@ -688,10 +642,9 @@ export class MatchHub {
     return {
       t: "spectator-sync",
       stateVersion: match.version,
-      view: spectatorViewFor(match),
+      view: viewFor(match, "spectator"),
       firstPlayer: match.firstPlayer,
       toss: match.tossWinner,
-      toMove: toMove(match),
       seats: [
         { displayName: first.displayName, rating: first.rating },
         { displayName: second.displayName, rating: second.rating },
@@ -702,25 +655,23 @@ export class MatchHub {
 
   private spectatorDeltaFor(
     match: Match,
-    events: DomainEvent[],
     moved: { seat: Player; move: Move } | null,
   ): SpectatorDeltaMessage {
     return {
       t: "spectator-delta",
       stateVersion: match.version,
-      events: eventsFor(events, "spectator"),
-      view: spectatorViewFor(match),
-      toMove: toMove(match),
+      events: eventsFor(match, "spectator"),
+      view: viewFor(match, "spectator"),
       ...this.openViews(match),
       ...(moved !== null && botsOnly(match) ? { moved } : {}),
     };
   }
 
   /**
-   * 両座席とも AI の対戦でだけ、観戦者へ両座席の射影を添える（7.4 節）。座席に人がいないので、
+   * 両座席とも AI の対戦でだけ、観戦者へ両座席の見え方を添える（7.4 節）。座席に人がいないので、
    * 観戦者が座席へ流して困る相手がいない。人が 1 人でも座る対戦には添えない（3.6 節）。
    */
-  private openViews(match: Match): { seatViews?: [PlayerView, PlayerView] } {
+  private openViews(match: Match): { seatViews?: [View, View] } {
     return botsOnly(match) ? { seatViews: [viewFor(match, 0), viewFor(match, 1)] } : {};
   }
 }

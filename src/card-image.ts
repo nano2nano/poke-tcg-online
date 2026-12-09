@@ -2,16 +2,17 @@
  * 公式のカード画像へ転送する。詳細ページから画像のパスを引く理由は `docs/spec/battle-server.md` 3.7 節。
  */
 
-export const OFFICIAL_SITE = "https://www.pokemon-card.com";
+import { catalog } from "./engine.js";
 
-/** カードデータにある cardID（`vite.config.ts` が埋め込む）。 */
-declare const __CARD_IDS__: string[];
+export const OFFICIAL_SITE = "https://www.pokemon-card.com";
 
 let knownIds: Set<string> | null = null;
 
 /** カードの表にある cardID か。表に無いものは公式へ読みに行かない（3.7 節）。 */
 function isKnownCardId(cardID: string): boolean {
-  knownIds ??= new Set(__CARD_IDS__);
+  knownIds ??= new Set(
+    catalog().cards.flatMap((card) => card.prints.map((print) => print.cardID)),
+  );
   return knownIds.has(cardID);
 }
 
