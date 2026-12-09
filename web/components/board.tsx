@@ -853,6 +853,9 @@ function DeckPile({ count, side }: { count: number; side: BoardSide }) {
   );
 }
 
+const halfRank = (card: { stadiumHalf?: string } | undefined) =>
+  card?.stadiumHalf === "second" ? 1 : 0;
+
 /** トレーナーズやスタジアムは、盤面の真ん中へ落として使う。2 枚を組み合わせたスタジアムは、2 枚とも並べる。 */
 export const Stadium = memo(function Stadium({
   stadium,
@@ -861,7 +864,11 @@ export const Stadium = memo(function Stadium({
   stadium: CardView | null;
   half: CardView | null;
 }) {
-  const cards = [stadium, half].filter((card) => card !== null);
+  const { table } = useCardData();
+  // どちらの半分から出しても、見開きの絵と同じ左右に並べる。
+  const cards = [stadium, half]
+    .filter((card) => card !== null)
+    .sort((a, b) => halfRank(table[a.def]) - halfRank(table[b.def]));
   return (
     <Zone name="stadium" label="スタジアム" drop={PLAY_SPOT}>
       {cards.length === 0 ? (

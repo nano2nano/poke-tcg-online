@@ -274,8 +274,9 @@ export function describeEvents(
   while (start < told.length) {
     const first = told[start]!;
     const key = foldKey(first);
+    const folds = (event: PlayerEvent) => key !== undefined && foldKey(event) === key;
     let end = start + 1;
-    while (end < told.length && key !== undefined && foldKey(told[end]!) === key) end += 1;
+    while (end < told.length && folds(told[end]!)) end += 1;
     const run = told.slice(start, end);
     start = end;
     const opens = opensGroup(first, underway);

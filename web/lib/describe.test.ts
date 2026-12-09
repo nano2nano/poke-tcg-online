@@ -286,11 +286,11 @@ describe("cardSubtitle", () => {
 
 describe("describeCard", () => {
   it("ワザの名前が同じでも、ダメージが違えば 1 行が違う", () => {
-    const card = { name: "チコリータ", kind: "pokemon", attacks: ["はっぱカッター", "なきごえ"] };
-    expect(describeCard({ ...card, attackDamages: ["20", ""] })).toBe(
+    const leaf = { name: "チコリータ", kind: "pokemon", attacks: ["はっぱカッター", "なきごえ"] };
+    expect(describeCard({ ...leaf, attackDamages: ["20", ""] })).toBe(
       "ワザ はっぱカッター 20・なきごえ",
     );
-    expect(describeCard({ ...card, attackDamages: ["30", ""] })).toBe(
+    expect(describeCard({ ...leaf, attackDamages: ["30", ""] })).toBe(
       "ワザ はっぱカッター 30・なきごえ",
     );
   });

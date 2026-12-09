@@ -85,7 +85,9 @@ export function SeatTable({
   // 個数を選ぶ選択で選んだ数。エンジンは 1 個ずつ確かめるので、その数になるまで続けて答える。
   const [goal, setGoal] = useState<ListedMove["count"]>();
   const toGoal = listed.buttons.find(
-    ({ count }) => goal !== undefined && count?.value === goal.value,
+    // 選んだ数が 1 つ進んだ選択にだけ続けて答える。別の効果の個数の選択が入れ替わりで届いたら、そこで止める。
+    ({ count }) =>
+      goal !== undefined && count?.value === goal.value && count.chosen === goal.chosen + 1,
   );
   const closeMenu = useCallback(() => setMenu(null), []);
   // 先を選び始めたら、落とした先で絞った一覧は戻す。記録には、右の欄に出した手をすべて見せたと残す。
@@ -568,10 +570,10 @@ interface ListedMove {
   label: string;
   targets: FieldNo[];
   /**
-   * 個数を選ぶ選択で、このボタンが選ぶ数。`move` はその数へ向けて最初に答える手で、`more` は、
+   * 個数を選ぶ選択で、このボタンが選ぶ数。`chosen` はいま選んである数、`move` は選ぶ数へ向けて最初に答える手で、`more` は、
    * そのあとも答えが要るか。
    */
-  count?: { value: number; more: boolean };
+  count?: { value: number; chosen: number; more: boolean };
 }
 
 interface Listed {
@@ -635,7 +637,7 @@ function countButtons(moves: readonly Move[], { chosen, max }: CountChoice, { vi
       label: `${count} 個`,
       targets,
       // 上限まで選ぶと、エンジンはそこで選び終える。上限より少なく選ぶなら、選び終えるとも答える。
-      count: { value: count, more: count > chosen && chosen + 1 < max },
+      count: { value: count, chosen, more: count > chosen && chosen + 1 < max },
     });
   }
   return buttons;

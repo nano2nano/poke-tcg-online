@@ -9,19 +9,23 @@ import {
   type WebSocket,
   type WebSocketRoute,
 } from "@playwright/test";
+import "../tests/setup-engine.js";
 import type { Bot } from "../src/bots.js";
-import { legalMoves, type Move, type Player, type PlayerView } from "../src/engine.js";
+import type { Move, Player, PlayerEvent, PokemonView, View } from "../src/engine.js";
 import { MatchHub } from "../src/hub.js";
 import type { Seated } from "../src/lobby.js";
-import { concede, createMatch, submitMove, toMove, viewFor } from "../src/match.js";
+import { concede, createMatch, legalMovesFor, submitMove, viewFor } from "../src/match.js";
+import type { DeltaMessage, SyncMessage } from "../src/protocol.js";
 import { MatchRegistry } from "../src/registry.js";
 import {
   basicEnergyDefId,
-  ensureCards,
   finishSetup,
   legalDecks,
   newMatch,
+  nextToMove,
+  toMove,
 } from "../tests/helpers.js";
+import { card as cardOf, transfer } from "../web/lib/test-views.js";
 
 /** ルームコードの欄は畳んであるので、開いてから入れる。 */
 async function enterRoom(page: Page, room: string): Promise<void> {
@@ -144,54 +148,27 @@ test("離れるあいだに別のタブが座席を置いていても、戻る�
   await expect(page.locator("#resume-button")).toBeVisible();
 });
 
-test("AI のデッキには、学習したデッキの名前か、選んだデッキのカードを送る", async ({ page }) => {
-  // 重みを置かなくても欄を出せるよう、AI の一覧だけ差し替える。
-  await page.route("**/api/bots", async (route) => {
-    const answer = (await (await route.fetch()).json()) as { decks: unknown[] };
-    await route.fulfill({
-      json: { ...answer, bots: [{ name: "g0", size: 0, uploadedAt: "" }] },
+test("AI との対戦と AI どうしの対戦には、選んだデッキのカードを送る", async ({ page }) => {
+  const sent: unknown[] = [];
+  for (const path of ["join-bot", "watch-bots"]) {
+    await page.route(`**/api/${path}`, async (route) => {
+      sent.push(route.request().postDataJSON());
+      await route.fulfill({ status: 400, json: { ok: false, errors: ["断った"] } });
     });
-  });
-  const sent: { botDeck: unknown }[] = [];
-  await page.route("**/api/join-bot", async (route) => {
-    sent.push(route.request().postDataJSON() as { botDeck: unknown });
-    await route.fulfill({ status: 400, json: { ok: false, errors: ["断った"] } });
-  });
+  }
+  const deck = { cards: expect.any(Array) };
 
   await page.goto("/");
   await expect(page.locator("#bot-button")).toBeEnabled();
   await page.click("#bot-button");
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]?.botDeck).toEqual(expect.any(String));
-
-  await page.selectOption("#bot-deck", "sample");
-  await expect(page.locator("#bot-button")).toBeEnabled();
-  await page.click("#bot-button");
-  await expect.poll(() => sent.length).toBe(2);
-  expect(sent[1]?.botDeck).toMatchObject({ cards: expect.any(Array) });
-});
-
-test("AI どうしの対戦でも、学習していないデッキを選ぶとそのカードを送る", async ({ page }) => {
-  await page.route("**/api/bots", async (route) => {
-    const answer = (await (await route.fetch()).json()) as { decks: unknown[] };
-    await route.fulfill({
-      json: { ...answer, bots: [{ name: "g0", size: 0, uploadedAt: "" }] },
-    });
-  });
-  const sent: { decks: unknown[] }[] = [];
-  await page.route("**/api/watch-bots", async (route) => {
-    sent.push(route.request().postDataJSON() as { decks: unknown[] });
-    await route.fulfill({ status: 400, json: { ok: false, errors: ["断った"] } });
-  });
+  expect(sent[0]).toMatchObject({ botDeck: deck });
 
   await page.goto("/watch");
   await expect(page.locator("#watch-bots-button")).toBeEnabled();
-  await expect(page.locator("#watch-deck-note-1")).toHaveCount(0);
-  await page.selectOption("#watch-deck-1", "sample");
-  await expect(page.locator("#watch-deck-note-1")).toBeVisible();
   await page.click("#watch-bots-button");
-  await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]?.decks).toEqual([expect.any(String), { cards: expect.any(Array) }]);
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toMatchObject({ decks: [deck, deck] });
 });
 
 test("相手を待つあいだに押し直して断られても、前のチケットを待ち続ける", async ({ page }) => {
@@ -592,32 +569,26 @@ test("保存したデッキの一覧が届く前に押しても、前に選ん�
   );
 });
 
-test("表のデッキを選んでいれば、保存したデッキの一覧を待たずに入る", async ({ page }) => {
-  await page.goto("/");
-  const choice = page.locator("#deck-choice");
-  await expect(choice).toHaveValue(/^preset:/);
-  const preset = await choice.inputValue();
-  await choice.selectOption("sample");
-  await choice.selectOption(preset);
+test("サンプルデッキを選んでいれば、保存したデッキの一覧を待たずに入る", async ({ page }) => {
+  // 前に選んだと覚えていなければ、一覧が届くまで何を選ぶかが決まらない。
+  await page.addInitScript(() => localStorage.setItem("poke-deck-choice", "sample"));
   await page.route("**/api/decks", () => {});
-  await page.reload();
+  await page.goto("/");
   const sent = page.waitForRequest((request) => request.url().endsWith("/api/join"));
   await enterRoom(page, `またない-${Date.now()}`);
   await page.click("#join-button");
-  expect((await sent).postDataJSON()).toMatchObject({ deckPreset: preset.slice("preset:".length) });
+  expect((await sent).postDataJSON()).toMatchObject({ deck: { cards: expect.any(Array) } });
   await expect(page.locator("#join-status")).toContainText("相手を待っています");
 });
 
-test("保存したデッキの一覧を読めなければ、画面に出ている表のデッキで入る", async ({ page }) => {
+test("保存したデッキの一覧を読めなければ、サンプルデッキで入る", async ({ page }) => {
   await page.route("**/api/decks", (route) => route.fulfill({ status: 500, body: "{}" }));
   await page.goto("/");
-  const choice = page.locator("#deck-choice");
-  await expect(choice).toHaveValue(/^preset:/);
+  await expect(page.locator("#deck-choice")).toHaveValue("sample");
   const sent = page.waitForRequest((request) => request.url().endsWith("/api/join"));
   await enterRoom(page, `よめない-${Date.now()}`);
   await page.click("#join-button");
-  const preset = (await choice.inputValue()).slice("preset:".length);
-  expect((await sent).postDataJSON()).toMatchObject({ deckPreset: preset });
+  expect((await sent).postDataJSON()).toMatchObject({ deck: { cards: expect.any(Array) } });
   await expect(page.locator("#join-status")).toContainText("相手を待っています");
 });
 
@@ -736,25 +707,32 @@ const accountMissing = {
   json: { error: "アカウントが見つからない", code: "account-not-found" },
 };
 
-let openingViews: PlayerView[] | null = null;
-
-/** リプレイの答えに載せる盤面。どのテストでも開始局面で足りるので、1 度だけ作る。 */
-function opening(): PlayerView[] {
-  if (openingViews === null) {
-    ensureCards();
-    const match = newMatch("next-history");
-    openingViews = [viewFor(match, 0), viewFor(match, 1)];
-  }
-  return openingViews;
+/** リプレイの 1 局面。`events` は、手前の局面からここへ移るあいだに起きたこと。 */
+interface Shot {
+  views: View[];
+  events: PlayerEvent[];
 }
 
-/** 一覧とリプレイの答えを差し替える。盤面は `viewsFor` がなければ開始局面のまま、手数だけを返す。 */
+const still = (views: View[]): Shot => ({ views, events: [] });
+
+let openingShot: Shot | null = null;
+
+/** リプレイの答えに載せる盤面。どのテストでも開始局面で足りるので、1 度だけ作る。 */
+function opening(): Shot {
+  if (openingShot === null) {
+    const match = newMatch("next-history");
+    openingShot = still([viewFor(match, 0), viewFor(match, 1)]);
+  }
+  return openingShot;
+}
+
+/** 一覧とリプレイの答えを差し替える。盤面は `shotFor` がなければ開始局面のまま、手数だけを返す。 */
 async function mockHistory(
   page: Page,
   frameFor: (matchId: string, ply: number) => Promise<"fail" | "ok">,
   /** 再現できない地点。サーバと同じく、その先を頼まれたときだけ知らせる。 */
   diverged: number | null = null,
-  viewsFor: (ply: number) => PlayerView[] = opening,
+  shotFor: (ply: number) => Shot = opening,
 ): Promise<void> {
   const summary = (matchId: string, opponentName: string) => ({
     matchId,
@@ -775,16 +753,17 @@ async function mockHistory(
       return route.fulfill({ status: 503, json: { error: "落とした" } });
     }
     const beyond = diverged !== null && ply > diverged;
+    const { views, events } = shotFor(beyond ? diverged : ply);
     return route.fulfill({
       json: {
         frame: {
           matchId,
           ply: beyond ? diverged : ply,
           moveCount: 10,
-          views: viewsFor(beyond ? diverged : ply),
+          views,
           playedMove: null,
           beforeViews: null,
-          events: [[], []],
+          events: [events, events],
           engineCommitDiffers: false,
           divergedAt: beyond ? diverged : null,
         },
@@ -821,16 +800,29 @@ async function replayHand(page: Page) {
   return hand;
 }
 
-/** 自分のたねポケモンを手札からバトル場へ出す前と後の、両座席の局面。 */
-function placingActive(): [PlayerView[], PlayerView[]] {
-  ensureCards();
+/** 見ている座席のバトル場のポケモン。 */
+function activeOf(view: View): PokemonView {
+  const active = view.players[view.viewer as Player].field.find(({ slot }) => slot === 0);
+  if (active === undefined) throw new Error("バトル場にポケモンがいない");
+  return active;
+}
+
+/**
+ * 対戦の準備で、座席 0 がたねポケモンを手札からバトル場へ出す前と後の、両座席の局面。
+ * 出したポケモンには場の番号を付けておく。準備のあいだは番号が無く、場の中で動かしても盤面が追わない。
+ */
+function placingActive(): [View[], View[]] {
   const match = newMatch("motion-place");
   const views = () => [viewFor(match, 0), viewFor(match, 1)];
-  while (match.state.phase === "setup") {
+  for (;;) {
     const before = views();
-    const mover = toMove(match) as Player;
-    expect(submitMove(match, mover, match.version, legalMoves(match.state)[0]!, 0).ok).toBe(true);
-    if (viewFor(match, 0).self.active !== null) return [before, views()];
+    const next = nextToMove(match);
+    if (next === null || !before[0]!.setup) break;
+    expect(submitMove(match, next.seat, match.version, next.legal[0]!, 0).ok).toBe(true);
+    const after = views();
+    if (after[0]!.players[0].field.length === 0) continue;
+    activeOf(after[0]!).fieldNo = 1;
+    return [before, after];
   }
   throw new Error("バトル場にポケモンを出さないまま準備が終わった");
 }
@@ -839,13 +831,16 @@ function placingActive(): [PlayerView[], PlayerView[]] {
  * リプレイを開き、`frames` の最初の局面を描いたところで時計を止める。1 手進めるごとに次の局面を描く。
  * 返すのは、自分のバトル場に出たカードと、それがその枠に収まっているかを調べる関数。
  */
-async function openPlacing(page: Page, ...frames: PlayerView[][]) {
+async function openPlacing(page: Page, ...frames: (View[] | Shot)[]) {
   await page.clock.install();
   await mockHistory(
     page,
     async () => "ok",
     null,
-    (ply) => frames[Math.min(ply, frames.length - 1)]!,
+    (ply) => {
+      const frame = frames[Math.min(ply, frames.length - 1)]!;
+      return Array.isArray(frame) ? still(frame) : frame;
+    },
   );
   await page.goto("/history");
   await page.locator("#history-list button").first().click();
@@ -900,12 +895,9 @@ test("動いている途中で画面の幅が変わっても、動き終えた�
 test("ベンチへ下がるポケモンは、ダメージの印も一緒に動く", async ({ page }) => {
   const [, placed] = placingActive();
   const damaged = structuredClone(placed);
-  const active = damaged[0]!.self.active;
-  if (active === null || "concealed" in active) throw new Error("バトル場にポケモンがいない");
-  active.damage = 60;
+  activeOf(damaged[0]!).damage = 60;
   const benched = structuredClone(damaged);
-  benched[0]!.self.bench = [benched[0]!.self.active];
-  benched[0]!.self.active = null;
+  activeOf(benched[0]!).slot = 1;
   await openPlacing(page, damaged, benched);
   await page.click("#replay-next");
   const pokemon = page.locator('#replay-self [data-zone="bench"] .pokemon');
@@ -923,27 +915,32 @@ test("ベンチへ下がるポケモンは、ダメージの印も一緒に動�
   expect(middle.y).toBeLessThan(card.y + card.height);
 });
 
-/** バトル場のポケモンに、ダメージを載せて別の ID を付けた写し。ベンチに並べる 2 匹目にする。 */
-function anotherPokemon(views: PlayerView[], damage: number) {
-  const active = views[0]!.self.active;
-  if (active === null || "concealed" in active) throw new Error("バトル場にポケモンがいない");
+/** バトル場のポケモンに、ダメージを載せて別の番号を付けた写し。ベンチに並べる 2 匹目にする。 */
+function benchCopy(view: View, damage: number): PokemonView {
+  const field = view.players[view.viewer as Player].field;
+  const active = field.find(({ slot }) => slot === 0);
+  if (active?.stack == null || active.fieldNo === null) {
+    throw new Error("バトル場にポケモンがいない");
+  }
   const copy = {
     ...structuredClone(active),
-    inPlayId: `${active.inPlayId}-2`,
-    stack: active.stack.map((card) => ({ ...card, instanceId: `${card.instanceId}-2` })),
+    slot: Math.max(...field.map(({ slot }) => slot)) + 1,
+    fieldNo: active.fieldNo + 90,
+    stack: active.stack.map((card) => ({ ...card, card: card.card + 900 })),
     damage,
   };
-  return { active, copy };
+  field.push(copy);
+  return copy;
 }
 
 test("バトル場とベンチが入れ替わると、ベンチから出たポケモンも印ごと動く", async ({ page }) => {
   const [, placed] = placingActive();
   const before = structuredClone(placed);
-  const { active, copy } = anotherPokemon(before, 30);
-  before[0]!.self.bench = [copy];
+  benchCopy(before[0]!, 30);
   const after = structuredClone(before);
-  after[0]!.self.active = structuredClone(copy);
-  after[0]!.self.bench = [structuredClone(active)];
+  const [active, copy] = after[0]!.players[0].field;
+  active!.slot = 1;
+  copy!.slot = 0;
   await openPlacing(page, before, after);
   await page.click("#replay-next");
   const pokemon = page.locator('#replay-self [data-zone="active"] .pokemon');
@@ -969,7 +966,7 @@ test("何手か前に見えていたカードが出てきても、前の場所�
   // 持ち越すようになったら、前の局面で描いていなかったカードには別の layoutId を付ける。
   // 出したカードをいったん盤面から消し（山札へもどしたことにする）、次の手でまた場に出す。
   const hidden = structuredClone(placed);
-  hidden[0]!.self.active = null;
+  hidden[0]!.players[0].field = [];
   const { inZone, card } = await openPlacing(page, before, hidden, placed);
   await page.click("#replay-next");
   await expect(card).toHaveCount(0);
@@ -983,13 +980,17 @@ test("何手か前に見えていたカードが出てきても、前の場所�
 test("場から手札へもどるカードも、ほかのカードの上に描く", async ({ page }) => {
   const [, placed] = placingActive();
   const back = structuredClone(placed);
-  const active = back[0]!.self.active;
-  if (active === null || "concealed" in active || !("hand" in back[0]!.self)) {
+  const self = back[0]!.players[0];
+  const [top] = activeOf(back[0]!).stack ?? [];
+  if (top === undefined || self.hand === null) {
     throw new Error("バトル場にポケモンがいないか、手札が見えない");
   }
-  back[0]!.self.hand.push(...active.stack);
-  back[0]!.self.active = null;
-  await openPlacing(page, placed, back);
+  // 手札に入るカードは、番号を振り直される。
+  const returned = cardOf(top.card + 900, top.def);
+  self.hand.push(returned);
+  self.field = [];
+  const moved = transfer("field", "hand", { def: top.def, was: top.card, now: returned.card });
+  await openPlacing(page, placed, { views: back, events: [{ type: "moved", player: 0, moved }] });
   await page.click("#replay-next");
   const card = page.locator('#replay-self [data-zone="hand"] .card[data-def-id]').last();
   await page.clock.runFor(20);
@@ -1043,9 +1044,7 @@ test("画面で演出を切っていたら、カードを動かさずに場に�
 test("ねむりのポケモンは、カードを左へ倒して描く", async ({ page }) => {
   const [before, after] = placingActive();
   const asleep = structuredClone(after);
-  const active = asleep[0]!.self.active;
-  if (active === null || "concealed" in active) throw new Error("バトル場にポケモンがいない");
-  active.conditions = [{ kind: "asleep" }] as typeof active.conditions;
+  activeOf(asleep[0]!).conditions = ["asleep"];
   const { card } = await openPlacing(page, before, asleep);
   await page.click("#replay-next");
   await expect(card).toBeVisible();
@@ -1059,17 +1058,34 @@ test("ねむりのポケモンは、カードを左へ倒して描く", async ({
  * 覚えている座席の代わりに、サーバとして `view` の局面を送る。`sent` は画面が送ってきた手、
  * `shown` は画面が見せ終えたと知らせてきた局面の版。返す `send` は、イベントを載せて続けて局面を送る。
  */
-async function mockSeat(page: Page, view: PlayerView, offered: Move[] | null = null) {
-  await page.addInitScript((seat) => {
-    localStorage.setItem("poke-seat", JSON.stringify({ seat, seatToken: "差し替えた座席" }));
-  }, view.viewer);
-  const choices = { setup: null, deckPlacement: null, answerDestinations: null };
+async function mockSeat(page: Page, view: View, offered: Move[] | null = null) {
+  const seat = view.viewer as Player;
+  await page.addInitScript((stored) => {
+    localStorage.setItem(
+      "poke-seat",
+      JSON.stringify({ seat: stored, seatToken: "差し替えた座席" }),
+    );
+  }, seat);
   let version = 1;
   let socket: WebSocketRoute | null = null;
   const sent: Move[] = [];
   /** 手と一緒に送ってきた、見せた手の位置。 */
   const offers: (number[] | undefined)[] = [];
   const shown: number[] = [];
+  const sync: SyncMessage = {
+    t: "sync",
+    matchId: "差し替えた対戦",
+    seat,
+    stateVersion: version,
+    view,
+    legalMoves: offered,
+    mulligans: [],
+    firstPlayer: seat,
+    // 相手がトスに勝って後攻を選んだ、AI との対戦の始まりと同じ形にする。
+    toss: seat === 0 ? 1 : 0,
+    seedCommit: "0".repeat(64),
+    spectatorToken: "差し替えた観戦",
+  };
   await page.routeWebSocket(
     (url) => url.searchParams.has("seatToken"),
     (route) => {
@@ -1082,50 +1098,25 @@ async function mockSeat(page: Page, view: PlayerView, offered: Move[] | null = n
         offers.push(message.offered);
       });
       // 座席からは何も送らなくても、繋がったらサーバが局面一式を送る。
-      route.send(
-        JSON.stringify({
-          t: "sync",
-          matchId: "差し替えた対戦",
-          seat: view.viewer,
-          stateVersion: version,
-          view,
-          legalMoves: offered,
-          ...choices,
-          revealedCards: null,
-          attacks: null,
-          mulligans: [],
-          firstPlayer: view.viewer,
-          // 相手がトスに勝って後攻を選んだ、AI との対戦の始まりと同じ形にする。
-          toss: view.viewer === 0 ? 1 : 0,
-          toMove: null,
-          seedCommit: "0".repeat(64),
-          spectatorToken: "差し替えた観戦",
-        }),
-      );
+      route.send(JSON.stringify(sync));
     },
   );
-  const header = { seq: 0, turn: view.turn, window: { kind: "turn", player: view.turnPlayer } };
-  const send = (events: Record<string, unknown>[], next: PlayerView = view) => {
+  const send = (events: PlayerEvent[], next: View = view) => {
     version += 1;
-    socket!.send(
-      JSON.stringify({
-        t: "delta",
-        stateVersion: version,
-        events: events.map((event) => ({ ...header, actor: null, source: null, ...event })),
-        view: next,
-        legalMoves: null,
-        ...choices,
-        revealedCards: null,
-        attacks: null,
-        toMove: null,
-      }),
-    );
+    const delta: DeltaMessage = {
+      t: "delta",
+      stateVersion: version,
+      events,
+      view: next,
+      legalMoves: null,
+    };
+    socket!.send(JSON.stringify(delta));
   };
   return { sent, offers, shown, send };
 }
 
 /** 覚えている座席で画面を開き、サーバの代わりに `view` の局面を送って、時計を止める。 */
-async function seatWithEvents(page: Page, view: PlayerView) {
+async function seatWithEvents(page: Page, view: View) {
   await page.clock.install();
   const { send } = await mockSeat(page, view);
   await page.goto("/");
@@ -1153,7 +1144,6 @@ test("トスを見ないまま始まった対戦では、始まったときに�
 });
 
 test("先攻か後攻かは、対戦の途中で開いた画面でも盤面の名前の前に出す", async ({ page }) => {
-  ensureCards();
   const match = newMatch("turn-order");
   finishSetup(match);
   // 差し替えたサーバは、開いた座席を先攻として送る。
@@ -1165,15 +1155,17 @@ test("先攻か後攻かは、対戦の途中で開いた画面でも盤面の�
   await expect(order("#opponent")).toHaveAttribute("data-order", "second");
 });
 
+/** 相手の番が始まって、相手が 1 枚引いた。 */
+const rivalDraws: PlayerEvent[] = [
+  { type: "turnStarted", player: 1, turn: 2 },
+  { type: "drew", player: 1, moved: transfer("deck", "hand", { owner: 1, at: [0] }) },
+];
+
 test("対戦ログは、番やカードを使ったことを見出しにして、そこで起きたことを下にまとめる", async ({
   page,
 }) => {
-  const [, placed] = placingActive();
-  const send = await seatWithEvents(page, placed[0]!);
-  send([
-    { kind: "turn-started", player: 1 },
-    { kind: "card-drawn-hidden", player: 1, count: 1, actor: 1 },
-  ]);
+  const send = await seatWithEvents(page, loneActive());
+  send(rivalDraws);
   const newest = page.locator("#events > li").first();
   await expect(newest.locator(".event-head")).toHaveText("相手の番");
   await expect(newest.locator(".event-details > li")).toHaveText(["相手がカードを 1 枚引いた"]);
@@ -1184,12 +1176,8 @@ test("狭い画面では対戦ログを下の端に最新の 1 行だけ出し�
 }) => {
   // 縦に持った iPad。盤面の横に空きが無い。
   await page.setViewportSize({ width: 820, height: 1180 });
-  const [, placed] = placingActive();
-  const send = await seatWithEvents(page, placed[0]!);
-  send([
-    { kind: "turn-started", player: 1 },
-    { kind: "card-drawn-hidden", player: 1, count: 1, actor: 1 },
-  ]);
+  const send = await seatWithEvents(page, loneActive());
+  send(rivalDraws);
   // まとまりの見出しではなく、いちばん新しい行を出す。
   const latest = page.locator(".event-latest");
   await expect(latest).toHaveText("相手がカードを 1 枚引いた");
@@ -1215,30 +1203,40 @@ test("狭い画面では対戦ログを下の端に最新の 1 行だけ出し�
   expect(drawn.y + drawn.height).toBeLessThanOrEqual(shown.y + shown.height);
 });
 
-function activeOf(view: PlayerView) {
-  const active = view.self.active;
-  if (active === null || "concealed" in active) throw new Error("バトル場にポケモンがいない");
-  return active;
-}
-
-const damageTo = (target: string) => ({
-  kind: "damage-dealt",
-  target,
+/** 見ている座席のバトル場のポケモンが受けたダメージ。 */
+const damageTo = (view: View): PlayerEvent => ({
+  type: "damaged",
+  player: view.viewer as Player,
+  fieldNo: activeOf(view).fieldNo!,
   amount: 30,
-  beforeDamage: 0,
-  afterDamage: 30,
-  cause: { kind: "damage-counter" },
 });
 
+const coin = (heads: boolean): PlayerEvent => ({ type: "coinFlipped", player: 0, heads });
+const turnOf = (player: Player): PlayerEvent => ({ type: "turnStarted", player, turn: 2 });
+
+/** 最初の番の、ベンチにポケモンのいない盤面。 */
+function loneActive(): View {
+  const view = structuredClone(firstTurn().view);
+  const self = view.players[view.viewer as Player];
+  self.field = self.field.filter(({ slot }) => slot === 0);
+  return view;
+}
+
+/** バトル場のポケモンがベンチへ下がった盤面。 */
+function benched(view: View): View {
+  const next = structuredClone(view);
+  activeOf(next).slot = 1;
+  return next;
+}
+
 test("コインは盤面の端に出し、ダメージの数字はコインが回り終えてから浮かべる", async ({ page }) => {
-  const [, placed] = placingActive();
-  const view = placed[0]!;
+  const view = loneActive();
   const send = await seatWithEvents(page, view);
   const logged = page.locator("#events li");
   const before = await logged.count();
   const hits = page.locator(".hit");
 
-  send([{ kind: "coin-flipped", player: 0, results: [true] }, damageTo(activeOf(view).inPlayId)]);
+  send([coin(true), damageTo(view)]);
   // ログには、届いた局面の行をすぐ足す。
   await expect(logged).toHaveCount(before + 2);
   await expect(page.locator(".showcase .coin")).toHaveCount(1);
@@ -1251,38 +1249,32 @@ test("コインは盤面の端に出し、ダメージの数字はコインが�
 test("次の局面が届いたら、待たせている数字はコインが回り終えるのを待たずに浮かべる", async ({
   page,
 }) => {
-  const [, placed] = placingActive();
-  const view = placed[0]!;
+  const view = loneActive();
   const send = await seatWithEvents(page, view);
   const hits = page.locator(".hit");
 
   // コインが回り終えるより前に、次の局面を届ける。
-  send([
-    { kind: "coin-flipped", player: 0, results: [true, false, true] },
-    damageTo(activeOf(view).inPlayId),
-  ]);
+  send([coin(true), coin(false), coin(true), damageTo(view)]);
   await page.clock.runFor(100);
   // 文だけの局面でも、届いたら前の局面の残りを出しきる。
-  send([{ kind: "turn-started", player: 0 }]);
+  send([turnOf(0)]);
   // 次の局面のカードが動き終えたら浮かべる。
   await page.clock.runFor(900);
   await expect(hits).toHaveCount(1);
 });
 
 test("文だけの結果は盤面に出すものが無いので、数字を遅らせない", async ({ page }) => {
-  const [, placed] = placingActive();
-  const view = placed[0]!;
+  const view = loneActive();
   const send = await seatWithEvents(page, view);
-  const turn = { kind: "turn-started", player: 1 };
-  send([turn, turn, turn, damageTo(activeOf(view).inPlayId)]);
+  const turn = turnOf(1);
+  send([turn, turn, turn, damageTo(view)]);
   // カードが動き終えるのを待つだけで浮かべる。
   await page.clock.runFor(900);
   await expect(page.locator(".hit")).toHaveCount(1);
 });
 
 test("局面の結果を出し終えてから、見せ終えたことをサーバへ知らせる", async ({ page }) => {
-  const [, placed] = placingActive();
-  const view = placed[0]!;
+  const view = loneActive();
   await page.clock.install();
   const { send, shown } = await mockSeat(page, view);
   await page.goto("/");
@@ -1293,11 +1285,7 @@ test("局面の結果を出し終えてから、見せ終えたことをサー�
   await expect.poll(() => shown).toEqual([1]);
 
   // 回り終えたコインを見せ終えるまでは知らせない。
-  send([
-    { kind: "coin-flipped", player: 0, results: [true] },
-    damageTo(activeOf(view).inPlayId),
-    { kind: "turn-started", player: 1 },
-  ]);
+  send([coin(true), damageTo(view), turnOf(1)]);
   await page.clock.runFor(2_400);
   expect(shown).toEqual([1]);
   await page.clock.runFor(200);
@@ -1305,14 +1293,10 @@ test("局面の結果を出し終えてから、見せ終えたことをサー�
 });
 
 test("ダメージの数字は、ポケモンが動き終えてからその位置に浮かべる", async ({ page }) => {
-  const [, placed] = placingActive();
-  const view = placed[0]!;
+  const view = loneActive();
   const send = await seatWithEvents(page, view);
-  const benched = structuredClone(view);
-  benched.self.bench = [structuredClone(activeOf(view))];
-  benched.self.active = null;
 
-  send([damageTo(activeOf(view).inPlayId)], benched);
+  send([damageTo(view)], benched(view));
   const pokemon = page.locator('#self [data-zone="bench"] .pokemon');
   await expect(pokemon).toHaveCount(1);
   await page.clock.runFor(20);
@@ -1330,14 +1314,13 @@ test("ダメージの数字は、ポケモンが動き終えてからその位�
 });
 
 test("数字を浮かべるときにポケモンがまだ動いていたら、止まるまで出さない", async ({ page }) => {
-  const [, placed] = placingActive();
-  const view = placed[0]!;
+  const view = loneActive();
   const send = await seatWithEvents(page, view);
   const pokemon = page.locator('#self [data-zone="active"] .pokemon');
   // 描くのが遅れて、動かす長さを過ぎてもまだ動いているところ。
   await pokemon.evaluate((node) => node.setAttribute("data-moving", "shifting"));
 
-  send([damageTo(activeOf(view).inPlayId)]);
+  send([damageTo(view)]);
   await page.clock.runFor(1_000);
   const hit = page.locator(".hit");
   await expect(hit).toBeAttached();
@@ -1349,21 +1332,17 @@ test("数字を浮かべるときにポケモンがまだ動いていたら、�
 test("数字を待たせているあいだにポケモンが別の場所へ移ったら、移った先に浮かべる", async ({
   page,
 }) => {
-  const [, placed] = placingActive();
-  const view = placed[0]!;
+  const view = loneActive();
   const send = await seatWithEvents(page, view);
   await page
     .locator('#self [data-zone="active"] .pokemon')
     .evaluate((node) => node.setAttribute("data-moving", "shifting"));
-  send([damageTo(activeOf(view).inPlayId)]);
+  send([damageTo(view)]);
   await page.clock.runFor(1_000);
   await expect(page.locator(".hit")).toBeHidden();
 
   // 次の局面でベンチへ下がると、ポケモンは別の要素に描き直される。
-  const benched = structuredClone(view);
-  benched.self.bench = [structuredClone(activeOf(view))];
-  benched.self.active = null;
-  send([], benched);
+  send([], benched(view));
   await page.clock.runFor(1_000);
   const [box, spot] = [
     await page.locator('#self [data-zone="bench"] .pokemon').boundingBox(),
@@ -1377,14 +1356,9 @@ test("数字を待たせているあいだにポケモンが別の場所へ移�
 
 test("OS で動きを減らす設定にしていたら、結果と数字を待たせずに出す", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  const [, placed] = placingActive();
-  const view = placed[0]!;
+  const view = loneActive();
   const send = await seatWithEvents(page, view);
-  send([
-    { kind: "coin-flipped", player: 0, results: [true] },
-    damageTo(activeOf(view).inPlayId),
-    { kind: "turn-started", player: 1 },
-  ]);
+  send([coin(true), damageTo(view), turnOf(1)]);
   await expect(page.locator(".hit")).toBeVisible();
   for (const selector of ["#events li", ".showcase > *"]) {
     expect(
@@ -1397,14 +1371,9 @@ test("OS で動きを減らす設定にしていたら、結果と数字を待�
 });
 
 test("画面で演出を切ると、結果を待たせずに出し、切ったことを覚えておく", async ({ page }) => {
-  const [, placed] = placingActive();
-  const view = placed[0]!;
+  const view = loneActive();
   const send = await seatWithEvents(page, view);
-  send([
-    { kind: "coin-flipped", player: 0, results: [true] },
-    damageTo(activeOf(view).inPlayId),
-    { kind: "turn-started", player: 1 },
-  ]);
+  send([coin(true), damageTo(view), turnOf(1)]);
   await expect(page.locator(".showcase .coin")).toHaveCount(1);
   await expect(page.locator(".hit")).toHaveCount(0);
 
@@ -1418,25 +1387,37 @@ test("画面で演出を切ると、結果を待たせずに出し、切った�
       .evaluate((node) => getComputedStyle(node).animationName),
   ).toBe("none");
 
-  send([damageTo(activeOf(view).inPlayId), { kind: "turn-started", player: 0 }]);
+  send([damageTo(view), turnOf(0)]);
   await expect(page.locator(".hit")).toHaveCount(2);
 
   await page.reload();
   await expect(page.locator("#motion-toggle")).not.toBeChecked();
 });
 
-/** 手札に 1 枚足し、`counts` の枚数を 1 枚ずつ減らした局面。 */
-function drawnFrom(view: PlayerView, ...counts: ("prizeCount" | "deckCount")[]) {
+const rivalOf = (view: View): Player => (view.viewer === 0 ? 1 : 0);
+
+function handOf(view: View) {
+  const { hand } = view.players[view.viewer as Player];
+  if (hand === null) throw new Error("手札が見えない");
+  return hand;
+}
+
+/** 山札かサイドから 1 枚が手札に入った局面と、そのイベント。 */
+function drawnFrom(view: View, from: "deck" | "prizes") {
   const next = structuredClone(view);
-  next.self.hand.push({ ...next.self.hand[0]!, instanceId: "手札に入ったカード" });
-  for (const count of counts) next.self[count] -= 1;
-  return next;
+  const player = view.viewer as Player;
+  const drawn = cardOf(900, handOf(next)[0]!.def);
+  handOf(next).push(drawn);
+  next.players[player][from] -= 1;
+  const moved = transfer(from, "hand", { owner: player, def: drawn.def, now: drawn.card, at: [0] });
+  const events: PlayerEvent[] = [{ type: from === "deck" ? "drew" : "prizeTaken", player, moved }];
+  return { next, events };
 }
 
 /** 手札のカードが 1 枚増えるまで待ち、最後のカード（増えたカード）を返す。 */
-async function newestHandCard(page: Page, next: PlayerView) {
+async function newestHandCard(page: Page, next: View) {
   const hand = page.locator('#self [data-zone="hand"] .card');
-  await expect(hand).toHaveCount(next.self.hand.length);
+  await expect(hand).toHaveCount(handOf(next).length);
   return hand.last();
 }
 
@@ -1474,8 +1455,8 @@ test("サイドを取ると、取ったカードをサイドから手札へ動�
   const { view } = firstTurn();
   const send = await seatWithEvents(page, view);
   await holdAnimations(page);
-  const next = drawnFrom(view, "prizeCount");
-  send([], next);
+  const { next, events } = drawnFrom(view, "prizes");
+  send(events, next);
   const card = await newestHandCard(page, next);
   expect(await arrivalGap(card, '#self .mat [data-zone="prizes"]')).toBeLessThan(2);
 });
@@ -1486,8 +1467,8 @@ test("山札から引くと、引いたカードを山札から手札へ動か�
   const { view } = firstTurn();
   const send = await seatWithEvents(page, view);
   await holdAnimations(page);
-  const next = drawnFrom(view, "deckCount");
-  send([], next);
+  const { next, events } = drawnFrom(view, "deck");
+  send(events, next);
   const card = await newestHandCard(page, next);
   expect(await arrivalGap(card, '#self .mat [data-zone="deck"]')).toBeLessThan(2);
   await card.evaluate((node) => node.getAnimations().forEach((animation) => animation.finish()));
@@ -1498,41 +1479,38 @@ test("動いている途中で次の局面が届いても、手札へ入るカ�
   const { view } = firstTurn();
   const send = await seatWithEvents(page, view);
   await holdAnimations(page);
-  const next = drawnFrom(view, "deckCount");
-  send([], next);
+  const { next, events } = drawnFrom(view, "deck");
+  send(events, next);
   const card = await newestHandCard(page, next);
   await expect(card).toHaveAttribute("data-moving", "arriving");
   // 動き終えても消えるので、途中で止めておく。消えるのは、次の局面で取り消したときだけになる。
   await card.evaluate((node) => node.getAnimations().forEach((animation) => animation.pause()));
   const later = structuredClone(next);
-  later.opponent.handCount += 1;
+  later.players[rivalOf(view)].handCount += 1;
   send([], later);
   await expect(page.locator('#opponent [data-zone="hand"]')).toHaveAttribute(
     "data-count",
-    String(later.opponent.handCount),
+    String(later.players[rivalOf(view)].handCount),
   );
   expect(await animationsOf(card)).toBe(1);
-});
-
-test("サイドと山札が一緒に減ると、どちらから来たか分からないので動かさない", async ({ page }) => {
-  const { view } = firstTurn();
-  const send = await seatWithEvents(page, view);
-  const next = drawnFrom(view, "prizeCount", "deckCount");
-  send([], next);
-  expect(await animationsOf(await newestHandCard(page, next))).toBe(0);
 });
 
 test("相手が山札から引くと、伏せた手札に増えたカードを相手の山札から動かす", async ({ page }) => {
   const { view } = firstTurn();
   const send = await seatWithEvents(page, view);
   await holdAnimations(page);
-  // 1 枚を手札から出し、2 枚引いた局面。
   const next = structuredClone(view);
-  next.opponent.handCount += 1;
-  next.opponent.deckCount -= 2;
-  send([], next);
+  const rival = next.players[rivalOf(view)];
+  rival.handCount += 2;
+  rival.deck -= 2;
+  const drew: PlayerEvent = {
+    type: "drew",
+    player: rivalOf(view),
+    moved: transfer("deck", "hand", { owner: rivalOf(view), at: [0] }),
+  };
+  send([drew, drew], next);
   const hand = page.locator('#opponent [data-zone="hand"] .card');
-  await expect(hand).toHaveCount(next.opponent.handCount);
+  await expect(hand).toHaveCount(rival.handCount);
   const deck = '#opponent .mat [data-zone="deck"]';
   expect(await arrivalGap(hand.last(), deck)).toBeLessThan(2);
   expect(await arrivalGap(hand.nth(-2), deck)).toBeLessThan(2);
@@ -1540,23 +1518,22 @@ test("相手が山札から引くと、伏せた手札に増えたカードを�
 });
 
 /** 相手が自分の番に、手札のエネルギーを相手のバトル場のポケモンにつけた局面とイベント。 */
-function opponentAttaches(view: PlayerView) {
+function opponentAttaches(view: View) {
   const next = structuredClone(view);
-  const active = next.opponent.active;
-  if (active === null || "concealed" in active) throw new Error("相手のバトル場にポケモンがいない");
-  const card = { instanceId: "相手がつけたエネルギー", defId: basicEnergyDefId() };
+  const player = rivalOf(view);
+  const rival = next.players[player];
+  const active = rival.field.find(({ slot }) => slot === 0);
+  if (active === undefined || active.fieldNo === null) {
+    throw new Error("相手のバトル場にポケモンがいない");
+  }
+  const card = cardOf(901, basicEnergyDefId());
   active.attached.push(card);
-  next.opponent.handCount -= 1;
-  const player = 1 - view.viewer;
-  const event = {
-    kind: "energy-attached",
-    window: { kind: "turn", player },
-    actor: player,
+  rival.handCount -= 1;
+  const event: PlayerEvent = {
+    type: "energyAttached",
     player,
-    card,
-    target: active.inPlayId,
-    fromHand: true,
-    from: { kind: "hand", player },
+    fieldNo: active.fieldNo,
+    moved: transfer("hand", "field", { owner: player, def: card.def, now: card.card }),
   };
   return { next, event, card };
 }
@@ -1570,9 +1547,9 @@ test("相手が手札から出したカードは、相手の手札から動か�
   const { next, event, card } = opponentAttaches(view);
   send([event], next);
   const attached = page.locator(`#opponent [data-zone="active"] .attached .card`).last();
-  await expect(attached).toHaveAttribute("data-def-id", card.defId);
+  await expect(attached).toHaveAttribute("data-def-id", card.def);
   expect(await arrivalGap(attached, '#opponent [data-zone="hand"]')).toBeLessThan(2);
-  await expect(page.locator(".showcase .card")).toHaveAttribute("data-def-id", card.defId);
+  await expect(page.locator(".showcase .card")).toHaveAttribute("data-def-id", card.def);
   await page.clock.runFor(1_600);
   await expect(page.locator(".showcase")).toHaveCount(0);
 });
@@ -1581,10 +1558,10 @@ test("コインのあとに出たカードは、コインを消さずに並べ�
   const { view } = firstTurn();
   const send = await seatWithEvents(page, view);
   const { next, event, card } = opponentAttaches(view);
-  send([{ kind: "coin-flipped", player: 1 - view.viewer, results: [true] }, event], next);
+  send([{ type: "coinFlipped", player: rivalOf(view), heads: true }, event], next);
   // コインが回り終えると、カードが出る。
   await page.clock.runFor(1_100);
-  await expect(page.locator(".showcase .card")).toHaveAttribute("data-def-id", card.defId);
+  await expect(page.locator(".showcase .card")).toHaveAttribute("data-def-id", card.def);
   await expect(page.locator(".showcase .coin")).toHaveCount(1);
 });
 
@@ -1593,51 +1570,31 @@ test("自分でしたことは、ログに残すが大きくは見せない", as
   const send = await seatWithEvents(page, view);
   const { next, event } = opponentAttaches(view);
   const logged = await page.locator("#events li").count();
-  const self = { kind: "turn", player: view.viewer };
-  send([{ ...event, window: self, actor: view.viewer, player: view.viewer }], next);
+  send([{ ...event, player: view.viewer as Player }], next);
   await expect(page.locator("#events li")).toHaveCount(logged + 1);
   await page.clock.runFor(100);
   await expect(page.locator(".showcase")).toHaveCount(0);
 });
 
-test("前の局面で盤面に見えていたカードが手札に入っても、山札からは動かさない", async ({ page }) => {
-  const { view } = firstTurn();
-  const send = await seatWithEvents(page, view);
-  const next = drawnFrom(view, "deckCount");
-  // 手札に入るカードを、前の局面ではトラッシュに置いておく。
-  const before = structuredClone(view);
-  before.self.discard.push(next.self.hand.at(-1)!);
-  send([], before);
-  await expect(page.locator('#self [data-zone="discard"] .card[data-def-id]')).toHaveCount(1);
-  send([], next);
-  expect(await animationsOf(await newestHandCard(page, next))).toBe(0);
-});
-
-test("前の局面でスタジアムに見えていたカードが手札に入っても、山札からは動かさない", async ({
-  page,
-}) => {
-  const { view } = firstTurn();
-  const send = await seatWithEvents(page, view);
-  const next = drawnFrom(view, "deckCount");
-  const before = structuredClone(view);
-  before.stadium = next.self.hand.at(-1)!;
-  send([], before);
-  await expect(page.locator('[data-zone="stadium"] .card[data-def-id]')).toHaveCount(1);
-  send([], next);
-  expect(await animationsOf(await newestHandCard(page, next))).toBe(0);
-});
+/** 手札の最初のカードが山札へ入った局面と、そのイベント。 */
+function returnedToDeck(view: View) {
+  const next = structuredClone(view);
+  const player = view.viewer as Player;
+  const [card] = handOf(next).splice(0, 1);
+  next.players[player].deck += 1;
+  const moved = transfer("hand", "deck", { owner: player, def: card!.def, was: card!.card });
+  const events: PlayerEvent[] = [{ type: "moved", player, moved }];
+  return { next, events, card: card! };
+}
 
 test("手札のカードが山札へ入ると、ゴーストを山札まで動かして消す", async ({ page }) => {
   const { view } = firstTurn();
   const send = await seatWithEvents(page, view);
   await holdAnimations(page);
-  const next = structuredClone(view);
-  if (!("hand" in next.self)) throw new Error("手札が見えない");
-  const [card] = next.self.hand.splice(0, 1);
-  next.self.deckCount += 1;
-  send([], next);
+  const { next, events, card } = returnedToDeck(view);
+  send(events, next);
   const ghost = page.locator("body > .card[data-moving]");
-  await expect(ghost).toHaveAttribute("data-def-id", card!.defId);
+  await expect(ghost).toHaveAttribute("data-def-id", card.def);
   // 動き終える直前で止め、山札のカードに重なっているかを見る。
   const gap = await ghost.evaluate((node) => {
     for (const animation of node.getAnimations()) {
@@ -1660,11 +1617,8 @@ test("ゴーストが動いているあいだに演出を切ると、ゴース�
   const { view } = firstTurn();
   const send = await seatWithEvents(page, view);
   await holdAnimations(page);
-  const next = structuredClone(view);
-  if (!("hand" in next.self)) throw new Error("手札が見えない");
-  next.self.hand.splice(0, 1);
-  next.self.deckCount += 1;
-  send([], next);
+  const { next, events } = returnedToDeck(view);
+  send(events, next);
   const ghost = page.locator("body > .card[data-moving]");
   await expect(ghost).toHaveCount(1);
   await setMotion(page, false);
@@ -1675,7 +1629,7 @@ test("山札を切ると、切った側の山札を広げて重ね直す", async
   const { view } = firstTurn();
   const send = await seatWithEvents(page, view);
   await holdAnimations(page);
-  send([{ kind: "deck-shuffled", player: 1 - view.viewer }]);
+  send([{ type: "deckShuffled", player: rivalOf(view), kept: 0 }]);
   const shuffling = page.locator('#opponent [data-zone="deck"] .shuffling');
   await expect(shuffling).toBeVisible();
   // 見せ終える前にまた切ったら、広げるところからやり直す。
@@ -1685,7 +1639,7 @@ test("山札を切ると、切った側の山札を広げて重ね直す", async
     node.getAnimations({ subtree: true }).forEach((animation) => (animation.currentTime = 200)),
   );
   expect(await progress()).toBeGreaterThan(100);
-  send([{ kind: "deck-shuffled", player: 1 - view.viewer }]);
+  send([{ type: "deckShuffled", player: rivalOf(view), kept: 0 }]);
   await expect.poll(progress).toBeLessThan(1);
   await expect(page.locator('#self [data-zone="deck"] .shuffling')).toHaveCount(0);
   await shuffling.evaluate((node) =>
@@ -1693,7 +1647,7 @@ test("山札を切ると、切った側の山札を広げて重ね直す", async
   );
   await expect(shuffling).toHaveCount(0);
   await setMotion(page, false);
-  send([{ kind: "deck-shuffled", player: view.viewer }]);
+  send([{ type: "deckShuffled", player: view.viewer as Player, kept: 0 }]);
   await expect(page.locator('#self [data-zone="deck"]')).toBeVisible();
   await page.clock.runFor(100);
   await expect(page.locator(".shuffling")).toHaveCount(0);
@@ -1703,8 +1657,8 @@ test("画面で演出を切っていたら、引いたカードを動かさず�
   const { view } = firstTurn();
   const send = await seatWithEvents(page, view);
   await setMotion(page, false);
-  const next = drawnFrom(view, "deckCount");
-  send([], next);
+  const { next, events } = drawnFrom(view, "deck");
+  send(events, next);
   const card = await newestHandCard(page, next);
   expect(await card.getAttribute("data-moving")).toBeNull();
   expect(await animationsOf(card)).toBe(0);
@@ -1716,20 +1670,28 @@ test("画面で演出を切っていたら、引いたカードを動かさず�
 });
 
 /** 準備を終え、最初の番の手を持つ座席から見た盤面と、その手。 */
-function firstTurn(): { view: PlayerView; moves: Move[] } {
-  ensureCards();
+function firstTurn(): { view: View; moves: Move[] } {
   const match = newMatch("drag");
   finishSetup(match);
-  return { view: viewFor(match, toMove(match) as Player), moves: legalMoves(match.state) };
+  const seat = toMove(match) as Player;
+  return { view: viewFor(match, seat), moves: legalMovesFor(match, seat) ?? [] };
 }
 
 /** エネルギーをつける手と、そのエネルギーが手札の何枚目か。 */
-function attaching({ view, moves }: { view: PlayerView; moves: Move[] }) {
-  const move = moves.find((each) => each.type === "AttachEnergy");
-  if (move?.type !== "AttachEnergy") throw new Error("エネルギーをつける手が無い");
-  const hand = "hand" in view.self ? view.self.hand : [];
-  const index = hand.findIndex((card) => card.instanceId === move.cardInstanceId);
-  return { move, index, defId: hand[index]!.defId };
+function attaching({ view, moves }: { view: View; moves: Move[] }) {
+  const move = moves.find((each) => each.type === "attachEnergy");
+  if (move?.type !== "attachEnergy") throw new Error("エネルギーをつける手が無い");
+  const index = handOf(view).findIndex(({ card }) => card === move.card);
+  return { move, index, defId: handOf(view)[index]!.def };
+}
+
+/** ベンチにポケモンを 1 匹足した盤面と、手札の `index` 枚目をその隣に出す手。 */
+function benching(view: View, index: number) {
+  const next = structuredClone(view);
+  const copy = benchCopy(next, 0);
+  // 盤面の判断はしないので、手札のどのカードでも、サーバが出した手のとおりに落とせる。
+  const bench: Move = { type: "playBasic", card: handOf(next)[index]!.card, slot: copy.slot + 1 };
+  return { view: next, copy, bench };
 }
 
 /** マウスで `from` をつかんで `to` の上まで動かす。離すかどうかは呼ぶ側が決める。 */
@@ -1748,7 +1710,7 @@ test("手札のエネルギーをポケモンへ落とすと、つける手を�
   await page.goto("/");
   const card = page.locator('#self [data-zone="hand"] .card').nth(index);
   await expect(card).toHaveAttribute("data-grippable");
-  const target = page.locator(`#self .pokemon[data-in-play-id="${move.target}"]`);
+  const target = page.locator(`#self .pokemon[data-field-no="${move.target}"]`);
 
   await dragOver(page, card, target);
   // つかんでいるあいだは、落とせる先を囲み、上に来ている先は囲みを太くする。
@@ -1758,11 +1720,10 @@ test("手札のエネルギーをポケモンへ落とすと、つける手を�
 
   await expect.poll(() => sent.length).toBe(1);
   const played = sent[0]!;
-  expect(played).toMatchObject({ type: "AttachEnergy", target: move.target });
+  expect(played).toMatchObject({ type: "attachEnergy", target: move.target });
   // 同じカードが何枚あっても、指すのはどれか 1 枚をつける手である。
-  const hand = "hand" in turn.view.self ? turn.view.self.hand : [];
-  const attached = "cardInstanceId" in played ? played.cardInstanceId : null;
-  expect(hand.find((each) => each.instanceId === attached)?.defId).toBe(defId);
+  const attached = "card" in played ? played.card : null;
+  expect(handOf(turn.view).find(({ card }) => card === attached)?.def).toBe(defId);
   await expect(target).not.toHaveAttribute("data-drop");
 });
 
@@ -1771,13 +1732,12 @@ test("落とした先でできる手が 2 つ以上あれば、ボタンをそ�
 }) => {
   const turn = firstTurn();
   const { move, index } = attaching(turn);
-  const tool: Move = { ...move, type: "AttachTool" };
-  const player = move.player;
-  const moves: Move[] = [move, tool, { type: "EndTurn", player }];
+  const tool: Move = { ...move, type: "playTrainer" };
+  const moves: Move[] = [move, tool, { type: "endTurn" }];
   const { sent, offers } = await mockSeat(page, turn.view, moves);
   await page.goto("/");
   const card = page.locator('#self [data-zone="hand"] .card').nth(index);
-  const target = page.locator(`#self .pokemon[data-in-play-id="${move.target}"]`);
+  const target = page.locator(`#self .pokemon[data-field-no="${move.target}"]`);
   // 絞ったあいだは番を終えるボタンも隠し、記録に残す「見せた手」と揃える。
   const buttons = page.locator("#moves button, #end-turn");
   await expect(buttons).toHaveCount(3);
@@ -1806,21 +1766,11 @@ test("落とした先でできる手が 2 つ以上あれば、ボタンをそ�
 test("ベンチのポケモンの上で離しても、ベンチに出す手を指す", async ({ page }) => {
   const turn = firstTurn();
   const { index } = attaching(turn);
-  const view = structuredClone(turn.view);
-  const { copy } = anotherPokemon([view], 0);
-  view.self.bench = [copy];
-  const hand = "hand" in view.self ? view.self.hand : [];
-  // 盤面の判断はしないので、手札のどのカードでも、サーバが出した手のとおりに落とせる。
-  const bench: Move = {
-    type: "PlayBasic",
-    player: view.viewer,
-    cardInstanceId: hand[index]!.instanceId,
-    to: { kind: "bench", player: view.viewer, index: 1 },
-  };
+  const { view, copy, bench } = benching(turn.view, index);
   const { sent } = await mockSeat(page, view, [bench]);
   await page.goto("/");
   const card = page.locator('#self [data-zone="hand"] .card').nth(index);
-  const benched = page.locator(`#self .pokemon[data-in-play-id="${copy.inPlayId}"]`);
+  const benched = page.locator(`#self .pokemon[data-field-no="${copy.fieldNo}"]`);
 
   await dragOver(page, card, benched);
   await expect(page.locator('#self [data-zone="bench"]')).toHaveAttribute("data-drop", "over");
@@ -1834,7 +1784,7 @@ test("ポケモンの横で離すと、カードの面がポケモンに重な�
   const { sent } = await mockSeat(page, turn.view, turn.moves);
   await page.goto("/");
   const card = page.locator('#self [data-zone="hand"] .card').nth(index);
-  const target = page.locator(`#self .pokemon[data-in-play-id="${move.target}"]`);
+  const target = page.locator(`#self .pokemon[data-field-no="${move.target}"]`);
   const [start, end] = [await card.boundingBox(), await target.boundingBox()];
   if (start === null || end === null) throw new Error("カードかポケモンが描けていない");
 
@@ -1885,7 +1835,7 @@ test.describe("タッチ端末の座席", () => {
     await expect(card).toHaveAttribute("data-grippable");
     const [from, to] = [
       await card.boundingBox(),
-      await page.locator(`#self .pokemon[data-in-play-id="${move.target}"]`).boundingBox(),
+      await page.locator(`#self .pokemon[data-field-no="${move.target}"]`).boundingBox(),
     ];
     if (from === null || to === null) throw new Error("カードかポケモンが描けていない");
 
@@ -1917,7 +1867,7 @@ test.describe("タッチ端末の座席", () => {
     const { sent } = await mockSeat(page, turn.view, turn.moves);
     await page.goto("/");
     const card = page.locator('#self [data-zone="hand"] .card').nth(index);
-    const target = page.locator(`#self .pokemon[data-in-play-id="${move.target}"]`);
+    const target = page.locator(`#self .pokemon[data-field-no="${move.target}"]`);
     await expect(card).toHaveAttribute("data-grippable");
 
     await card.tap();
@@ -1934,7 +1884,7 @@ test.describe("タッチ端末の座席", () => {
     await card.tap();
     await target.tap();
     await expect.poll(() => sent.length).toBe(1);
-    expect(sent[0]).toMatchObject({ type: "AttachEnergy", target: move.target });
+    expect(sent[0]).toMatchObject({ type: "attachEnergy", target: move.target });
     await expect(page.locator("#card-zoom")).toBeHidden();
   });
 
@@ -1978,7 +1928,11 @@ test.describe("タッチ端末の座席", () => {
     page,
   }) => {
     const turn = firstTurn();
-    const attack: Move = { type: "Attack", player: turn.view.viewer, attackIndex: 0 };
+    const attack: Move = {
+      type: "attack",
+      card: activeOf(turn.view).stack!.at(-1)!.card,
+      index: 0,
+    };
     const { sent } = await mockSeat(page, turn.view, [...turn.moves, attack]);
     await page.goto("/");
     const zoom = page.locator("#card-zoom");
@@ -2012,7 +1966,7 @@ test.describe("タッチ端末の座席", () => {
     await card.tap();
     await expect(card).toHaveAttribute("data-picked");
     await page.locator("#end-turn").tap();
-    await expect.poll(() => sent).toEqual([{ type: "EndTurn", player: turn.view.viewer }]);
+    await expect.poll(() => sent).toEqual([{ type: "endTurn" }]);
     await expect(card).not.toHaveAttribute("data-picked");
   });
 
@@ -2035,22 +1989,12 @@ test.describe("タッチ端末の座席", () => {
   }) => {
     const turn = firstTurn();
     const { index } = attaching(turn);
-    const view = structuredClone(turn.view);
-    const { copy } = anotherPokemon([view], 0);
-    view.self.bench = [copy];
-    const hand = "hand" in view.self ? view.self.hand : [];
-    // 盤面の判断はしないので、手札のどのカードでも、サーバが出した手のとおりに落とせる。
-    const bench: Move = {
-      type: "PlayBasic",
-      player: view.viewer,
-      cardInstanceId: hand[index]!.instanceId,
-      to: { kind: "bench", player: view.viewer, index: 1 },
-    };
+    const { view, copy, bench } = benching(turn.view, index);
     const { sent } = await mockSeat(page, view, [bench]);
     await page.goto("/");
 
     await page.locator('#self [data-zone="hand"] .card').nth(index).tap();
-    await page.locator(`#self .pokemon[data-in-play-id="${copy.inPlayId}"]`).tap();
+    await page.locator(`#self .pokemon[data-field-no="${copy.fieldNo}"]`).tap();
     await expect.poll(() => sent).toEqual([bench]);
   });
 });
@@ -2726,12 +2670,7 @@ test("追い越された局面の再現できない地点は、見出しに出�
  * AI は候補の先頭を指す。重みは使わないので、e2e のサーバに重みを置かずに済む。
  */
 async function botWatchMessages(moves: number): Promise<string[]> {
-  ensureCards();
-  const first: Bot = {
-    identity: { name: "first", label: "first", generation: 0, weightsSha256: "" },
-    tracksKnowledge: false,
-    choose: () => 0,
-  };
+  const first: Bot = { identity: { name: "first" }, choose: () => 0 };
   const registry = new MatchRegistry();
   const match = createMatch({
     matchId: "e2e-bot-watch",
@@ -2814,8 +2753,8 @@ test("観戦で戻ったときは、山札を切って見せない", async ({ pa
   const messages = (await botWatchMessages(2)).map((message, index) => {
     const parsed = JSON.parse(message) as { events?: Record<string, unknown>[] };
     if (parsed.events === undefined) return message;
-    const events = parsed.events.filter(({ kind }) => kind !== "deck-shuffled");
-    if (index === 1) events.push({ ...parsed.events[0], kind: "deck-shuffled", player: 1 });
+    const events = parsed.events.filter(({ type }) => type !== "deckShuffled");
+    if (index === 1) events.push({ type: "deckShuffled", player: 1, kept: 0 });
     return JSON.stringify({ ...parsed, events });
   });
   await page.clock.install();

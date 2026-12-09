@@ -7,7 +7,6 @@
  */
 
 import type { ZodType } from "zod";
-import type { DeckList } from "./deck.js";
 import { cardIndexJson } from "./card-index.js";
 import { deckFromEntries, describeViolation, validateDeck } from "./deck.js";
 import { resolveOfficialDeck } from "./official-deck.js";

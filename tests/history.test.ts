@@ -7,7 +7,6 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import type { Move } from "../src/engine.js";
 import { toRecord, type MatchRecord } from "../src/log.js";
 import { frameAt, isMatchId, replayability } from "../src/history.js";
 import { engineFingerprint, OLDEST_REPLAYABLE_SCHEMA_VERSION } from "../src/fingerprint.js";
@@ -80,7 +79,7 @@ describe("1 局のリプレイ", () => {
     const broken: MatchRecord = {
       ...record,
       moves: record.moves.map((logged, index) =>
-        index === 3 ? { ...logged, move: { type: "chooseSpot", spot: 99 } as Move } : logged,
+        index === 3 ? { ...logged, move: { type: "chooseSpot", spot: 99 } } : logged,
       ),
     };
 

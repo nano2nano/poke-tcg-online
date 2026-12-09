@@ -56,7 +56,7 @@ describe("手の受理", () => {
 
   it("欄の並びが違っても、同じ手として受ける", () => {
     const { match, mover, legal } = started("submit-order");
-    const move = legal.find((each) => Object.keys(each).length >= 3) ?? (legal[0] as Move);
+    const move = legal.find((each) => Object.keys(each).length >= 3) ?? legal[0]!;
     const reordered = Object.fromEntries(Object.entries(move).reverse()) as Move;
     expect(submitMove(match, mover, match.version, reordered, 0)).toEqual({ ok: true });
   });
