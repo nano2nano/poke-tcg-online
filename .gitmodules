@@ -1,3 +1,6 @@
 [submodule "engine"]
 	path = engine
 	url = https://github.com/nano2nano/poke-tcg-engine
+[submodule "engine-rust"]
+	path = engine-rust
+	url = https://github.com/nano2nano/poke-tcg-engine-rust
