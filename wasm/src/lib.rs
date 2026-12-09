@@ -186,7 +186,7 @@ impl Session {
     /// 行動 `mv` を適用する。`mv` は [`Session::legal_moves`] が返した要素のどれかと同じ JSON で渡す。
     ///
     /// 受け取った JSON を行動の値に直さず、選べる行動の一覧と突き合わせる。エンジンは、カードの
-    /// 番号と場の番号を外から作る口を公開していないからである。
+    /// 番号と場の番号を外から作る手段を公開していないからである。
     pub fn apply(&mut self, who: u8, mv: &str) -> Result<(), String> {
         let who = seat(who)?;
         let wanted: Value = serde_json::from_str(mv).map_err(|_| "illegal".to_string())?;

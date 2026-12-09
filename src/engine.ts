@@ -333,7 +333,6 @@ export interface PokemonEntry {
 interface EntryBase {
   defId: CardDefId;
   name: string;
-  /** スタンダードで使えるか。 */
   standard: boolean;
   aceSpec: boolean;
   tag: "ancient" | "future" | null;

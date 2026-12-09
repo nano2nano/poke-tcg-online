@@ -197,7 +197,7 @@ export function submitMove(
   if (holding.length === 0) return { ok: false, reason: "match-over" };
   if (!holding.includes(seat)) return { ok: false, reason: "not-your-turn" };
   const legal = match.game.legalMoves(seat);
-  // 同時の配置では、相手の手は自分の画面に届かない（`lastMoveHidden`）。版番号が食い違うのは画面が古いからではない。
+  // ポケモンを置くあいだ、相手の手は自分の画面に届かない（`lastMoveHidden`）。版番号が食い違うのは画面が古いからではない。
   if (stateVersion !== match.version && !legal.some(isPlacement)) {
     return { ok: false, reason: "stale-version" };
   }
@@ -262,7 +262,7 @@ function canonical(move: Move): string {
   );
 }
 
-/** 投了する（2.3 節）。 */
+/** 2.3 節。 */
 export function concede(match: Match, seat: Player, nowMs: number): boolean {
   if (match.result !== null) return false;
   match.game.concede(seat);

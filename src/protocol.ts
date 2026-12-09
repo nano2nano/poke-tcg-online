@@ -93,7 +93,7 @@ export interface SyncMessage {
   spectatorToken: string;
 }
 
-/** 手が適用された。両座席へ送る。 */
+/** 手が適用された。両座席へ送る。相手に見せない配置の手（2.4 節）は、指した座席にだけ送る。 */
 export interface DeltaMessage {
   t: "delta";
   stateVersion: number;
