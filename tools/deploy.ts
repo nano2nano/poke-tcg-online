@@ -22,6 +22,9 @@ if (engineHasLocalChanges()) {
 }
 
 process.stdout.write(`エンジン ${commit} で出す\n`);
+// 前にビルドした WASM が残っていると、記録に残す commit と違うエンジンが出る。
+const engine = spawnSync("npm", ["run", "engine:build"], { stdio: "inherit" });
+if (engine.status !== 0) process.exit(engine.status ?? 1);
 // `wrangler deploy` は `vite build` が書き出した設定（`dist/server/wrangler.json`）を読む。
 // ビルドせずに呼ぶと、前にビルドした古い Worker が出る。
 const built = spawnSync("npx", ["vite", "build"], { stdio: "inherit" });

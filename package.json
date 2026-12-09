@@ -2,7 +2,7 @@
   "name": "poke-tcg-online",
   "version": "0.0.0",
   "private": true,
-  "description": "ポケモンカードゲームのオンライン対戦サーバ（poke-tcg-engine をルール判定に使う）",
+  "description": "ポケモンカードゲームのオンライン対戦サーバ（poke-tcg-engine-rust をルール判定に使う）",
   "type": "module",
   "scripts": {
     "engine:sync": "git submodule update --init --depth 1 engine-rust",

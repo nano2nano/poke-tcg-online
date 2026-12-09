@@ -62,7 +62,6 @@ describe("liveSeatOf", () => {
 
   it("ほかの理由で断ったときと、席の無い断りは null", () => {
     expect(liveSeatOf({ ok: false, code: "account-not-found", errors: [], seat })).toBeNull();
-    // AI の重みを読んでいる途中は、まだ席が無い。
     expect(liveSeatOf({ ok: false, code: "bot-match-live", errors: [] })).toBeNull();
     expect(liveSeatOf({ ok: true, ticket: "チケット", seat })).toBeNull();
   });

@@ -139,7 +139,7 @@ function viewsOf(game: Game): [View, View] {
 /**
  * 読み返している対戦の盤面を、メモリにだけ覚えておく。
  *
- * 盤面は WASM の側のメモリにあり、ガベージコレクションでは返らない。捨てるときに `free` で返す。
+ * 盤面は WASM の側のメモリにある。ガベージコレクションに任せると、いつ返るかが決まらないので、捨てるときに `free` で返す。
  */
 export class ReplayCache {
   private readonly entries = new Map<string, CachedReplay>();

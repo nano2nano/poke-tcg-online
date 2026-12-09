@@ -71,8 +71,7 @@ export const clientMessageSchema = z.discriminatedUnion("t", [
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
 /**
- * 局面一式。`hello` の直後、`stale-version` と準備の答えを断ったときの応答、
- * 準備の答えを預かったとき（2.4 節）に送る。
+ * 局面一式。`hello` の直後と、`stale-version` の応答に送る。
  */
 export interface SyncMessage {
   t: "sync";
@@ -94,7 +93,7 @@ export interface SyncMessage {
   spectatorToken: string;
 }
 
-/** 手が適用された。両座席へ送る。預かった準備の答えが続けて流れると、複数手ぶんになる（2.4 節）。 */
+/** 手が適用された。両座席へ送る。 */
 export interface DeltaMessage {
   t: "delta";
   stateVersion: number;

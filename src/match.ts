@@ -36,7 +36,7 @@ export interface SeatInfo {
    * AI の座席は null である。AI はレーティングを持たず、AI との対戦はレーティングを動かさない（7.3 節）。
    */
   rating: number | null;
-  /** AI の座席だけが持つ。どの重みが指したか（7.3 節）。 */
+  /** AI の座席だけが持つ。どの AI が指したか（7.3 節）。 */
   bot?: BotIdentity;
 }
 

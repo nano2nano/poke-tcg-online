@@ -1146,14 +1146,10 @@ test("観戦のリンクを開くと、プレイヤーを作らずに両者の�
 }) => {
   const room = `かんせん-${Date.now()}`;
   const [a, b, close] = await openPair(browser, pageErrors);
-
-  await Promise.all([a.goto("./"), b.goto("./")]);
-  await join(a, room);
-  await expect(a.locator("#join-status")).not.toBeEmpty();
-  await join(b, room);
-  await chooseFirst(a, b);
-  await seated(a);
-  await seated(b);
+  const seenA = lastSeen(a);
+  await seatPair(a, b, room);
+  // 準備のあいだの手は、観戦者に見せるイベントを出さない。
+  await finishSetup(a, b, seenA);
   await expect(a.locator("#watch-link")).not.toHaveValue("");
   const link = await a.locator("#watch-link").inputValue();
 

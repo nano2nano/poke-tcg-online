@@ -1633,7 +1633,10 @@ test("山札を切ると、切った側の山札を広げて重ね直す", async
   await expect(shuffling).toBeVisible();
   // 見せ終える前にまた切ったら、広げるところからやり直す。
   const progress = () =>
-    shuffling.evaluate((node) => Number(node.getAnimations({ subtree: true })[0]!.currentTime));
+    shuffling.evaluate((node) =>
+      // やり直すあいだは、アニメーションがまだ無いことがある。
+      Number(node.getAnimations({ subtree: true })[0]?.currentTime ?? Number.NaN),
+    );
   await shuffling.evaluate((node) =>
     node.getAnimations({ subtree: true }).forEach((animation) => (animation.currentTime = 200)),
   );
@@ -2672,7 +2675,7 @@ test("追い越された局面の再現できない地点は、見出しに出�
 
 /**
  * AI どうしの対戦を、サーバと同じ組み立てで最初の数手ぶん観戦者へ流したときに届くもの。
- * AI は候補の先頭を指す。重みは使わないので、e2e のサーバに重みを置かずに済む。
+ * AI は候補の先頭を指す。
  */
 async function botWatchMessages(moves: number): Promise<string[]> {
   const first: Bot = { identity: { name: "first" }, choose: () => 0 };
