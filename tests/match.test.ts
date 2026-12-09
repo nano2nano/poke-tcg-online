@@ -1,7 +1,7 @@
 /** 手の受理と決着（`docs/spec/battle-server.md` 2 節）。 */
 
-import { describe, expect, it } from "vitest";
-import type { Move, Player } from "../src/engine.js";
+import { describe, expect, it, vi } from "vitest";
+import { ApplyError, type Move, type Player } from "../src/engine.js";
 import {
   abandon,
   concede,
@@ -68,6 +68,37 @@ describe("手の受理", () => {
     submitMove(match, mover, match.version, legal[0] as Move, 4_500);
     expect(match.version).toBe(before + 1);
     expect(match.moves.at(-1)).toMatchObject({ seat: mover, elapsedMs: 3_500, source: "human" });
+  });
+
+  it("続けて手を持つ座席の思考時間は、前の手から数え直す", () => {
+    const match = newMatch("submit-again");
+    // 指したあとも同じ座席が手を持つ局面まで進める。
+    for (let nowMs = 1_000; ; nowMs += 1_000) {
+      const next = nextToMove(match);
+      if (next === null) throw new Error("続けて手を持つ局面に着く前に終わった");
+      expect(submitMove(match, next.seat, match.version, next.legal[0] as Move, nowMs).ok).toBe(
+        true,
+      );
+      if (!deciders(match).includes(next.seat)) continue;
+      const again = legalMovesFor(match, next.seat) as Move[];
+      submitMove(match, next.seat, match.version, again[0] as Move, nowMs + 500);
+      expect(match.moves.at(-1)).toMatchObject({ seat: next.seat, elapsedMs: 500 });
+      return;
+    }
+  });
+
+  it("エンジンの誤りで進められない手は、記録に残して勝者なしで打ち切る", () => {
+    const { match, mover, legal } = started("submit-internal");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(match.game, "apply").mockImplementation(() => {
+      throw new ApplyError("internal", "テスト用の誤り");
+    });
+    expect(submitMove(match, mover, match.version, legal[0] as Move, 0)).toEqual({ ok: true });
+    expect(logged).toHaveBeenCalledOnce();
+    vi.restoreAllMocks();
+    expect(engineOutcome(match)).toEqual({ winner: null, reason: "aborted" });
+    expect(match.result).toMatchObject({ kind: "normal", winner: null });
+    expect(match.moves.at(-1)).toMatchObject({ seat: mover, move: legal[0] });
   });
 
   // 画面が絞り込んだかどうかは再生で作り直せないので、申告をそのまま持つしかない（6.2 節）。

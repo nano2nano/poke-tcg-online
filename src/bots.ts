@@ -7,9 +7,6 @@
 
 import type { Move, View } from "./engine.js";
 
-/** 名前は URL と画面にそのまま出るので、使える文字を絞る。 */
-export const BOT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-
 /** 座席の `playerId` の頭。プレイヤーの識別子は UUID なので、人と重ならない。 */
 export const BOT_PLAYER_PREFIX = "bot:";
 
