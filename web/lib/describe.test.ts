@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Player, PlayerEvent, SpectatorView } from "../../src/engine.js";
+import type { Player, PlayerEvent } from "../../src/engine.js";
 import type { CardTable } from "./cards.js";
 import {
   cardSubtitle,
@@ -7,335 +7,150 @@ import {
   describeEvents,
   describeSummary,
   noticesToShow,
+  readerView,
   rejectText,
   seatTurnText,
   seatEndText,
+  toMoveOf,
 } from "./describe.js";
+import { card, pokemon, side, transfer, view } from "./test-views.js";
 
 const cards: CardTable = {
   pikachu: { name: "ピカチュウ", kind: "pokemon", hp: 60, attacks: ["でんきショック"] },
+  raichu: { name: "ライチュウ", kind: "pokemon", hp: 120, abilities: ["ほうでん"] },
   nanjamo: { name: "ナンジャモ", kind: "trainer", trainerKind: "supporter" },
+  energy: { name: "基本雷エネルギー", kind: "energy" },
 };
 const who = (player: Player) => ["あ", "い"][player]!;
 
-function pokemon(inPlayId: string) {
-  return { inPlayId, stack: [{ instanceId: `${inPlayId}-card`, defId: "pikachu" }] };
+/** 座席 0 のバトル場に場の番号 1 のピカチュウ、座席 1 のバトル場に場の番号 2 のピカチュウがいる盤面。 */
+function board(top = "pikachu", prizes = 6) {
+  return view("spectator", [
+    side({ prizes, field: [pokemon(1, 0, [card(11, top)])] }),
+    side({ field: [pokemon(2, 0, [card(12, "pikachu")])] }),
+  ]);
 }
 
-/** 文を作るのに読む値だけを持つ盤面。 */
-function board(
-  players: { active?: ReturnType<typeof pokemon> | null; prizeCount?: number }[],
-): SpectatorView {
-  return {
-    viewer: "spectator",
-    players: players.map(({ active = null, prizeCount = 6 }) => ({
-      active,
-      bench: [],
-      prizeCount,
-    })),
-  } as unknown as SpectatorView;
-}
-
-function event(body: object): PlayerEvent {
-  return {
-    seq: 0,
-    turn: 1,
-    window: { kind: "turn", player: 0 },
-    actor: 0,
-    source: null,
-    ...body,
-  } as PlayerEvent;
-}
+const texts = (events: PlayerEvent[], views = [board()]) =>
+  describeEvents(events, views, who, cards).map(({ text }) => text);
 
 describe("describeEvents", () => {
   it("続けて取ったサイドは 1 つに畳み、取ったあとの残りの枚数で伝える", () => {
-    const after = board([{ prizeCount: 4 }, {}]);
-    const prize = event({ kind: "prize-taken-hidden", player: 0, count: 2 });
-    const notices = describeEvents([prize, prize], [after, null], who, cards);
-    expect(notices).toHaveLength(1);
-    expect(notices[0]?.text).toContain("4");
-  });
-
-  it("きぜつしたポケモンは、適用前の盤面から名前を引く", () => {
-    const before = board([{}, { active: pokemon("p1") }]);
-    const after = board([{}, {}]);
-    const [notice] = describeEvents(
-      [event({ kind: "pokemon-knocked-out", player: 1, target: "p1" })],
-      [after, before],
-      who,
-      cards,
-    );
-    expect(notice?.text).toContain("いのピカチュウ");
-  });
-
-  it("ダメカンで浮かべる数字は、実際に増えたダメージにする", () => {
-    const view = board([{ active: pokemon("p0") }, {}]);
-    const placed = (beforeDamage: number, afterDamage: number) =>
-      event({ kind: "damage-counters-placed", target: "p0", count: 3, beforeDamage, afterDamage });
-    const [partly, capped] = describeEvents([placed(40, 60), placed(60, 60)], [view], who, cards);
-    expect(partly?.hit?.text).toBe("-20");
-    expect(capped?.hit).toBeUndefined();
-  });
-
-  it("のせ替えで取りのぞいたダメカンは、元のポケモンに減ったダメージを浮かべる", () => {
-    const view = board([{ active: pokemon("p0") }, {}]);
-    const removed = event({
-      kind: "damage-counters-removed",
-      target: "p0",
-      to: "p1",
-      count: 2,
-      requested: 3,
-      beforeDamage: 20,
-      afterDamage: 0,
-    });
-    const [notice] = describeEvents([removed], [view], who, cards);
-    expect(notice?.text).toContain("ダメカンを 2 個取りのぞいた");
-    expect(notice?.hit).toMatchObject({ target: "p0", text: "+20", tone: "positive" });
-  });
-
-  it("きぜつせずに残り HP で場に残る効果は、回復と書かず、残り HP と減ったダメージを出す", () => {
-    const view = board([{ active: pokemon("p0") }, {}]);
-    const reduced = event({
-      kind: "damage-reduced-to-residual",
-      target: "p0",
-      amount: 50,
-      beforeDamage: 120,
-      afterDamage: 70,
-      residual: 10,
-    });
-    const [notice] = describeEvents([reduced], [view], who, cards);
-    expect(notice?.text).toContain("きぜつせず、残り HP 10 で場に残った");
-    expect(notice?.text).not.toContain("回復");
-    expect(notice?.hit).toMatchObject({ target: "p0", text: "+50", tone: "positive" });
-  });
-
-  it("続けて引いたカードは 1 つに畳み、枚数を書く", () => {
-    const drawn = event({ kind: "card-drawn-hidden", player: 1, count: 1, actor: 1 });
-    const notices = describeEvents([drawn, drawn, drawn], [null], who, cards);
-    expect(notices.map((notice) => notice.text)).toEqual(["いがカードを 3 枚引いた"]);
-  });
-
-  it("相手の番に自分に起きたことは、座席の画面の結果に出す", () => {
-    // 相手の効果で入れ替えても、エンジンは入れ替えたポケモンの持ち主を `actor` にする。
-    const view = board([{}, { active: pokemon("p1") }]);
-    const switched = event({ kind: "pokemon-switched", player: 1, actor: 1, from: "p1", to: "p2" });
-    expect(noticesToShow(describeEvents([switched], [view], who, cards), 1)).toHaveLength(1);
-  });
-
-  it("使ったトレーナーズをトラッシュするイベントは、使ったことの文に含める", () => {
-    const card = { instanceId: "c1", defId: "nanjamo" };
-    const notices = describeEvents(
-      [
-        event({ kind: "trainer-played", player: 0, card }),
-        event({ kind: "card-discarded", player: 0, card, from: { kind: "hand", player: 0 } }),
-      ],
-      [null],
-      who,
-      cards,
-    );
-    expect(notices.map((notice) => notice.text)).toEqual(["あがナンジャモを使った"]);
-  });
-
-  it("続いたイベントでも、起こした効果が違えば畳まない", () => {
-    const card = { instanceId: "c1", defId: "pikachu" };
-    const from = { kind: "active", player: 1 };
-    const notices = describeEvents(
-      [
-        event({ kind: "card-discarded", player: 1, actor: null, card, from }),
-        event({ kind: "card-discarded", player: 1, actor: 0, card, from }),
-      ],
-      [null],
-      who,
-      cards,
-    );
-    expect(notices).toHaveLength(2);
-  });
-
-  it("どうぐのように、つけたカード自身が効果の出どころなら、出どころを添えない", () => {
-    const view = board([{ active: pokemon("p0") }, {}]);
-    const card = { instanceId: "c1", defId: "nanjamo" };
-    const source = { defId: "nanjamo", instanceId: "c1", label: "ナンジャモ" };
-    const [notice] = describeEvents(
-      [
-        event({
-          kind: "tool-attached",
-          player: 0,
-          card,
-          target: "p0",
-          from: { kind: "hand", player: 0 },
-          source,
-        }),
-      ],
-      [view],
-      who,
-      cards,
-    );
-    expect(notice?.text).toBe("あがピカチュウにナンジャモをつけた");
-  });
-
-  it("きぜつしたポケモンをトラッシュしたことは、記録にだけ残す", () => {
-    const card = { instanceId: "c1", defId: "pikachu" };
-    const notices = describeEvents(
-      [
-        event({
-          kind: "card-discarded",
-          player: 1,
-          actor: null,
-          card,
-          from: { kind: "active", player: 1 },
-        }),
-      ],
-      [null],
-      who,
-      cards,
-    );
-    expect(notices).toHaveLength(1);
-    expect(noticesToShow(notices)).toEqual([]);
-  });
-
-  it("自分でしたことは座席の画面の結果に出さず、記録には残す", () => {
-    const view = board([{ active: pokemon("p0") }, {}]);
-    const notices = describeEvents(
-      [
-        event({ kind: "trainer-played", player: 0, card: { instanceId: "c1", defId: "nanjamo" } }),
-        event({ kind: "attack-declared", player: 0, sourceInPlay: "p0", attackIndex: 0 }),
-      ],
-      [view],
-      who,
-      cards,
-    );
-    expect(notices.map((notice) => notice.text)).toEqual([
-      "あがナンジャモを使った",
-      "あのピカチュウがワザ「でんきショック」を使った",
+    const taken: PlayerEvent = {
+      type: "prizeTaken",
+      player: 0,
+      moved: transfer("prizes", "hand"),
+    };
+    expect(texts([taken, taken], [board("pikachu", 4)])).toEqual([
+      "あがサイドを 2 枚取った（残り 4 枚）",
     ]);
-    expect(notices.map((notice) => notice?.card)).toEqual(["nanjamo", "pikachu"]);
-    expect(noticesToShow(notices, 0)).toEqual([]);
-    expect(noticesToShow(notices, 1)).toHaveLength(2);
+  });
+
+  it("続けて引いたカードは 1 つに畳み、枚数を書く。別の座席が引いたぶんは畳まない", () => {
+    const drew = (player: Player): PlayerEvent => ({
+      type: "drew",
+      player,
+      moved: transfer("deck", "hand", { owner: player }),
+    });
+    expect(texts([drew(0), drew(0), drew(1)])).toEqual([
+      "あがカードを 2 枚引いた",
+      "いがカードを 1 枚引いた",
+    ]);
+  });
+
+  it("きぜつして場を離れたポケモンは、適用前の盤面から名前を引く", () => {
+    const after = view("spectator", [side(), side()]);
+    expect(texts([{ type: "knockedOut", player: 1, fieldNo: 2 }], [after, board()])).toEqual([
+      "いのピカチュウがきぜつした",
+    ]);
   });
 
   it("進化は、進化する前の名前を適用前の盤面から引く", () => {
-    const before = board([{ active: pokemon("p0") }, {}]);
-    const after = board([
-      { active: { inPlayId: "p0", stack: [{ instanceId: "c2", defId: "raichu" }] } },
-      {},
-    ]);
-    const [notice] = describeEvents(
+    const evolved: PlayerEvent = {
+      type: "evolved",
+      player: 0,
+      fieldNo: 1,
+      moved: transfer("hand", "field", { def: "raichu", was: 5, now: 6 }),
+    };
+    const [notice] = describeEvents([evolved], [board("raichu"), board()], who, cards);
+    expect(notice).toMatchObject({
+      text: "あのピカチュウがライチュウに進化した",
+      card: "raichu",
+      by: 0,
+    });
+  });
+
+  it("ダメージと回復は、受けたポケモンの上に浮かべる数字を持つ", () => {
+    const [damaged, healed] = describeEvents(
       [
-        event({
-          kind: "pokemon-evolved",
-          player: 0,
-          target: "p0",
-          card: { instanceId: "c2", defId: "raichu" },
-          from: { kind: "hand", player: 0 },
-        }),
+        { type: "damaged", player: 1, fieldNo: 2, amount: 30 },
+        { type: "healed", player: 0, fieldNo: 1, amount: 20 },
       ],
-      [after, before],
+      [board()],
       who,
       cards,
     );
-    expect(notice?.text).toBe("あのピカチュウがraichuに進化した");
+    expect(damaged).toMatchObject({
+      text: "いのピカチュウに 30 ダメージ",
+      hit: { target: 2, text: "-30", tone: "negative" },
+    });
+    expect(healed?.hit).toEqual({ target: 1, text: "+20", tone: "positive" });
+  });
+
+  it("続けて投げたコインは 1 つの知らせにまとめ、投げた順の結果を持つ", () => {
+    const flip = (heads: boolean): PlayerEvent => ({ type: "coinFlipped", player: 0, heads });
+    const notices = describeEvents([flip(true), flip(false)], [board()], who, cards);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      text: "あのコイン: オモテ・ウラ",
+      coins: { results: [true, false] },
+    });
+  });
+
+  it("使い終えたトレーナーズをトラッシュするイベントは、使ったことの言い直しになるので落とす", () => {
+    const played: PlayerEvent = {
+      type: "trainerPlayed",
+      player: 0,
+      moved: transfer("hand", "using", { def: "nanjamo", was: 1, now: 2 }),
+      pair: null,
+    };
+    const cleared: PlayerEvent = {
+      type: "moved",
+      player: 0,
+      moved: transfer("using", "discard", { def: "nanjamo", was: 2, now: 3 }),
+    };
+    expect(texts([played, cleared])).toEqual(["あがナンジャモを使った"]);
   });
 
   it("使ったカードやワザを見出しにし、その効果で起きたことは見出しにしない", () => {
-    const view = board([{ active: pokemon("p0") }, {}]);
-    const source = { defId: "pikachu", instanceId: "p0-card", label: "でんきショック" };
-    const notices = describeEvents(
-      [
-        event({ kind: "attack-declared", player: 0, sourceInPlay: "p0", attackIndex: 0, source }),
-        event({ kind: "coin-flipped", player: 0, results: [true], source }),
-        event({ kind: "card-drawn-hidden", player: 0, count: 1 }),
-      ],
-      [view],
-      who,
-      cards,
-    );
-    expect(notices.map(({ text, opens }) => [text, opens])).toEqual([
-      ["あのピカチュウがワザ「でんきショック」を使った", true],
-      ["あのコイン（ピカチュウ）: オモテ", undefined],
-      ["あがカードを 1 枚引いた", undefined],
-    ]);
-  });
-
-  it("効果の途中で出たポケモンやエネルギーは見出しにせず、手で出したものは見出しにする", () => {
-    const view = board([{ active: pokemon("p0") }, {}]);
-    const card = { instanceId: "c1", defId: "pikachu" };
-    const played = event({
-      kind: "pokemon-played",
+    const attached = (was: number): PlayerEvent => ({
+      type: "energyAttached",
       player: 0,
-      card,
-      from: { kind: "deck", player: 0 },
-      to: { kind: "bench", player: 0 },
+      fieldNo: 1,
+      moved: transfer("hand", "field", { def: "energy", was, now: was + 10 }),
     });
-    const attached = event({
-      kind: "energy-attached",
+    const used: PlayerEvent = {
+      type: "abilityUsed",
       player: 0,
-      card,
-      target: "p0",
-      from: { kind: "hand", player: 0 },
-    });
-    const answered = event({ kind: "choice-answered", player: 0 });
-    const opens = (events: PlayerEvent[]) =>
-      describeEvents(events, [view], who, cards).map((notice) => notice.opens);
-    expect(opens([played])).toEqual([true]);
-    expect(opens([answered, played, attached])).toEqual([undefined, undefined]);
-  });
-
-  it("にげたことは、先に済ませたことより前に見出しとして出す", () => {
-    const view = board([{ active: pokemon("p0") }, {}]);
-    const card = { instanceId: "c1", defId: "pikachu" };
-    const notices = describeEvents(
-      [
-        event({ kind: "choice-answered", player: 0 }),
-        event({
-          kind: "card-discarded",
-          player: 0,
-          actor: null,
-          card,
-          from: { kind: "active", player: 0 },
-        }),
-        event({ kind: "pokemon-retreated", player: 0, from: "p0", to: "p1" }),
-      ],
-      [view],
-      who,
-      cards,
-    );
-    expect(notices.map(({ text, opens }) => [text, opens])).toEqual([
-      ["あがピカチュウをにがし、ポケモンをバトル場に出した", true],
-      ["あのピカチュウをトラッシュした", undefined],
-    ]);
-  });
-
-  it("ポケモンチェックは、何か起きたときだけ見出しを出す", () => {
-    const view = board([{ active: pokemon("p0") }, {}]);
-    const check = { window: { kind: "pokemon-check" }, actor: null };
-    const started = event({ kind: "pokemon-check-started", ...check });
-    const completed = event({ kind: "pokemon-check-completed", ...check });
-    const placed = event({
-      kind: "damage-counters-placed",
-      ...check,
-      target: "p0",
-      count: 1,
-      beforeDamage: 0,
-      afterDamage: 10,
-    });
-    const texts = (events: PlayerEvent[]) =>
-      describeEvents(events, [view], who, cards).map((notice) => notice.text);
-    expect(texts([started, completed])).toEqual([]);
-    expect(texts([started, placed, completed])).toEqual([
-      "ポケモンチェック",
-      "あのピカチュウにダメカンを 1 個",
-    ]);
+      fieldNo: 1,
+      card: { def: "raichu", card: 11 },
+      index: 0,
+    };
+    const byHand = describeEvents([attached(1)], [board()], who, cards);
+    const byEffect = describeEvents([used, attached(2)], [board("raichu")], who, cards);
+    expect(byHand.map(({ opens }) => opens)).toEqual([true]);
+    expect(byEffect.map(({ opens }) => opens)).toEqual([true, undefined]);
+    expect(byEffect[0]?.text).toBe("あのライチュウが特性「ほうでん」を使った");
+    expect(byEffect[1]?.text).toBe("あがライチュウに基本雷エネルギーをつけた");
   });
 
   it("山札から自分の手札へは「加えた」と言い、山札から取り出したことを覚える。山札へ戻すのは取り出しではない", () => {
-    const card = { instanceId: "c1", defId: "pikachu" };
-    const deck = { kind: "deck", player: 0 };
     const [added, returned] = describeEvents(
       [
-        event({ kind: "card-moved", card, from: deck, to: { kind: "hand", player: 0 } }),
-        event({ kind: "card-moved", card, from: deck, to: deck, actor: 1 }),
+        { type: "moved", player: 0, moved: transfer("deck", "hand", { def: "pikachu", now: 5 }) },
+        { type: "moved", player: 1, moved: transfer("deck", "deck", { def: "pikachu" }) },
       ],
-      [null],
+      [board()],
       who,
       cards,
     );
@@ -343,32 +158,83 @@ describe("describeEvents", () => {
     expect(returned?.deckTaken).toBeUndefined();
   });
 
-  it("山札を見たことと、山札からポケモンを出したことを覚える", () => {
-    const card = { instanceId: "c1", defId: "pikachu" };
-    const deck = { kind: "deck", player: 1 };
-    const [seen, played] = describeEvents(
+  it("山札を見たことを覚え、見えないカードは枚数だけを書く", () => {
+    const [seen] = describeEvents(
       [
-        event({ kind: "cards-revealed-hidden", player: 1, actor: 1, zone: deck, count: 3 }),
-        event({
-          kind: "pokemon-played",
+        {
+          type: "looked",
           player: 1,
-          card,
-          from: deck,
-          to: { kind: "bench", player: 1 },
-        }),
+          owner: 1,
+          zone: "deck",
+          at: null,
+          count: 3,
+          ordered: false,
+          defs: null,
+        },
       ],
-      [null],
+      [board()],
       who,
       cards,
     );
-    expect(seen?.deckSeen).toBe(1);
-    expect(played?.deckTaken).toBe(1);
+    expect(seen).toMatchObject({ text: "いが山札のカード 3 枚を見た", deckSeen: 1, quiet: true });
+  });
+
+  it("自分でしたことと、記録にだけ残すことは、座席の画面の演出に出さない", () => {
+    const notices = describeEvents(
+      [
+        { type: "drew", player: 0, moved: transfer("deck", "hand") },
+        { type: "deckShuffled", player: 1, kept: 0 },
+        { type: "damaged", player: 0, fieldNo: 1, amount: 10 },
+      ],
+      [board()],
+      who,
+      cards,
+    );
+    expect(notices).toHaveLength(3);
+    expect(noticesToShow(notices, 0).map(({ text }) => text)).toEqual([
+      "あのピカチュウに 10 ダメージ",
+    ]);
+    expect(noticesToShow(notices)).toHaveLength(2);
   });
 
   it("見せる文の無いイベントは落とす", () => {
-    expect(describeEvents([event({ kind: "pokemon-check-started" })], [null], who, cards)).toEqual(
-      [],
-    );
+    expect(
+      texts([
+        { type: "turnEnded", player: 0 },
+        { type: "gameStarted", first: 0 },
+        { type: "basicDeclared", player: 0, hasBasic: true },
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe("readerView", () => {
+  it("両側とも当人の見え方から取り、選択は選ぶ人の見え方からも集める", () => {
+    const mine = view(0, [side({ hand: [card(1, "pikachu")] }), side({ handCount: 1 })]);
+    const theirs = view(1, [side({ handCount: 1 }), side({ hand: [card(2, "raichu")] })], {
+      pending: [{ player: 1, ask: { type: "promote" } }],
+    });
+    const read = readerView([mine, theirs], 0);
+    expect(read.viewer).toBe(0);
+    expect(read.players.map(({ hand }) => hand?.[0]?.def)).toEqual(["pikachu", "raichu"]);
+    expect(read.pending).toEqual([{ player: 1, ask: { type: "promote" } }]);
+  });
+});
+
+describe("toMoveOf", () => {
+  const pending = (players: Player[]) =>
+    players.map((player) => ({ player, ask: { type: "main" } as const }));
+
+  it("見る人が選ぶならその座席、ほかは 1 人だけが選ぶときのその座席にする", () => {
+    const sides = () => [side(), side()] as [ReturnType<typeof side>, ReturnType<typeof side>];
+    expect(toMoveOf(view(1, sides(), { pending: pending([0, 1]) }))).toBe(1);
+    expect(toMoveOf(view("spectator", sides(), { pending: pending([0]) }))).toBe(0);
+    expect(toMoveOf(view("spectator", sides(), { pending: pending([0, 1]) }))).toBeNull();
+    expect(
+      toMoveOf(
+        view(0, sides(), { pending: pending([0]), outcome: { winner: 0, reason: "conceded" } }),
+      ),
+    ).toBeNull();
   });
 });
 
@@ -376,10 +242,10 @@ describe("seatEndText", () => {
   it("エンジンが決めた勝敗は、決まった理由を添える", () => {
     const ended = {
       matchResult: { kind: "normal", winner: 0 },
-      outcome: { winner: 0, reason: "prizes-taken" },
+      outcome: { winner: 0, reason: "effect" },
     } as const;
-    expect(seatEndText(ended, 0)).toBe("勝ち（サイドを取りきった）");
-    expect(seatEndText(ended, 1)).toBe("負け（サイドを取りきった）");
+    expect(seatEndText(ended, 0)).toBe("勝ち（カードの効果）");
+    expect(seatEndText(ended, 1)).toBe("負け（カードの効果）");
   });
 
   it("投了は、どちらが投了したかではなく自分の勝ち負けで出す", () => {
@@ -411,8 +277,8 @@ describe("rejectText", () => {
 describe("cardSubtitle", () => {
   it("2 枚 1 組のスタジアムは、同じ名前でも左右で面の下の段が違う", () => {
     const half = { name: "伝説の海溝", kind: "trainer", trainerKind: "stadium" } as const;
-    const left = cardSubtitle({ ...half, stadiumHalf: "left" });
-    const right = cardSubtitle({ ...half, stadiumHalf: "right" });
+    const left = cardSubtitle({ ...half, stadiumHalf: "first" });
+    const right = cardSubtitle({ ...half, stadiumHalf: "second" });
     expect(left).not.toBe(right);
     expect(left).not.toBe(cardSubtitle(half));
   });

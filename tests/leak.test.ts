@@ -56,7 +56,8 @@ describe("観戦者へ配る値", () => {
         if (view.viewer !== "spectator") leaks.push(`観戦者に ${view.viewer} の見え方が出た`);
         if (view.looking !== null) leaks.push(`手${match.version}: 見ている場所の中身`);
         for (const seat of SEATS) {
-          if (view.players[seat].hand !== null) leaks.push(`手${match.version}: 座席${seat} の手札`);
+          if (view.players[seat].hand !== null)
+            leaks.push(`手${match.version}: 座席${seat} の手札`);
         }
       },
     });

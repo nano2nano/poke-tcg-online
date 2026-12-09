@@ -67,9 +67,7 @@ describe("リプレイのキャッシュ", () => {
     const broken: MatchRecord = {
       ...record,
       moves: record.moves.map((logged, index) =>
-        index === stopAt
-          ? { ...logged, move: { type: "chooseSpot", spot: 99 } as Move }
-          : logged,
+        index === stopAt ? { ...logged, move: { type: "chooseSpot", spot: 99 } as Move } : logged,
       ),
     };
     const cache = new ReplayCache();
@@ -88,9 +86,7 @@ describe("リプレイのキャッシュ", () => {
     const broken: MatchRecord = {
       ...record,
       moves: record.moves.map((logged, index) =>
-        index === 3
-          ? { ...logged, move: { type: "chooseSpot", spot: 99 } as Move }
-          : logged,
+        index === 3 ? { ...logged, move: { type: "chooseSpot", spot: 99 } as Move } : logged,
       ),
     };
     const cache = new ReplayCache();

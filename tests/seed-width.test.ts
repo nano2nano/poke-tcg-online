@@ -25,8 +25,12 @@ describe("種の幅", () => {
     const base = `2a${"0".repeat(62)}`;
     const hands = (seeds: string[]) => new Set(seeds.map(openingHand)).size;
     // 最初の手札が偶然同じ並びになる種もあるので、変える桁の値をいくつか試す。
-    expect(hands(["1", "2", "3", "4"].map((digit) => `${base.slice(0, 63)}${digit}`))).toBeGreaterThan(1);
-    expect(hands(["1", "2", "3", "4"].map((digit) => `${digit}${base.slice(1)}`))).toBeGreaterThan(1);
+    expect(
+      hands(["1", "2", "3", "4"].map((digit) => `${base.slice(0, 63)}${digit}`)),
+    ).toBeGreaterThan(1);
+    expect(hands(["1", "2", "3", "4"].map((digit) => `${digit}${base.slice(1)}`))).toBeGreaterThan(
+      1,
+    );
   });
 
   it("対戦が使う種は、サーバが引いた 16 進 64 桁そのものである", () => {

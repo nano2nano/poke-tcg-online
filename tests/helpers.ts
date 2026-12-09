@@ -14,9 +14,7 @@ export function legalDecks(): [DeckList, DeckList] {
 
 /** エンジンのカードの一覧から 1 つ拾う。テストが `defId` を書き写さないためのヘルパー。 */
 export function findDefId(matches: (card: CardEntry) => boolean): CardDefId {
-  const found = [...catalog().cards]
-    .sort((a, b) => (a.defId < b.defId ? -1 : 1))
-    .find(matches);
+  const found = [...catalog().cards].sort((a, b) => (a.defId < b.defId ? -1 : 1)).find(matches);
   if (found === undefined) throw new Error("条件に合うカードがカードの一覧に無い");
   return found.defId;
 }

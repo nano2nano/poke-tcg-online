@@ -2,18 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Player } from "../../src/engine.js";
-import {
-  answerDestinationsFor,
-  attacksFor,
-  deckPlacementFor,
-  legalMovesFor,
-  revealedCardsFor,
-  setupViewFor,
-  spectatorViewFor,
-  toMove,
-  viewFor,
-  type Match,
-} from "../../src/match.js";
+import { legalMovesFor, viewFor, type Match } from "../../src/match.js";
 import type { ReplayFrame } from "../../src/history.js";
 import type {
   DeltaMessage,
@@ -27,26 +16,9 @@ import {
   initialWatchState,
   replayReducer,
   seatReducer,
-  setupOffer,
   watchReducer,
 } from "./match-state.js";
-import { ensureCards, newMatch } from "../../tests/helpers.js";
-
-/**
- * 座席 0 がバトル場とベンチをまとめて選べる、準備の局面。ベンチの候補は 2 枚以上あり、
- * バトル場の候補には、ベンチの先頭 2 枚と別のカードがある。
- */
-function matchInSetup(): Match {
-  ensureCards();
-  for (let attempt = 0; attempt < 50; attempt++) {
-    const match = newMatch(`match-state-${attempt}`);
-    const setup = setupViewFor(match, 0);
-    if (setup?.kind !== "choose" || setup.bench.length < 2) continue;
-    const picked = new Set(setup.bench.slice(0, 2));
-    if (setup.active.some((id) => !picked.has(id))) return match;
-  }
-  throw new Error("条件に合う開始局面が見つからない");
-}
+import { newMatch } from "../../tests/helpers.js";
 
 /** サーバが座席へ送る `sync` と同じ組み立て（`src/hub.ts`）。 */
 function syncOf(match: Match, seat: Player): SyncMessage {
@@ -57,15 +29,9 @@ function syncOf(match: Match, seat: Player): SyncMessage {
     stateVersion: match.version,
     view: viewFor(match, seat),
     legalMoves: legalMovesFor(match, seat),
-    setup: setupViewFor(match, seat),
-    deckPlacement: deckPlacementFor(match, seat),
-    answerDestinations: answerDestinationsFor(match, seat),
-    revealedCards: revealedCardsFor(match, seat),
-    attacks: attacksFor(match, seat),
     mulligans: match.mulligans,
     firstPlayer: match.firstPlayer,
     toss: match.tossWinner,
-    toMove: toMove(match),
     seedCommit: match.seedCommitment.commit,
     spectatorToken: match.spectatorToken,
   };
@@ -76,15 +42,9 @@ function deltaOf(sync: SyncMessage): DeltaMessage {
   return {
     t: "delta",
     stateVersion: sync.stateVersion + 1,
-    events: [],
+    events: [{ type: "turnEnded", player: 0 }],
     view: sync.view,
     legalMoves: sync.legalMoves,
-    setup: sync.setup,
-    deckPlacement: sync.deckPlacement,
-    answerDestinations: sync.answerDestinations,
-    revealedCards: sync.revealedCards,
-    attacks: sync.attacks,
-    toMove: sync.toMove,
   };
 }
 
@@ -93,68 +53,23 @@ function endedOf(sync: SyncMessage): EndedMessage {
     t: "ended",
     matchResult: { kind: "concede", winner: 1, conceded: 0 },
     outcome: null,
-    seed: "0".repeat(32),
+    seed: "0".repeat(64),
     seedNonce: "nonce",
     seedShares: [null, null],
     view: sync.view,
   };
 }
 
-function chooseOffer(sync: SyncMessage) {
-  if (sync.setup?.kind !== "choose") throw new Error("準備の候補が無い");
-  return sync.setup;
-}
-
 describe("座席の状態", () => {
-  const match = matchInSetup();
+  const match = newMatch("match-state");
   const sync = syncOf(match, 0);
-  const offer = chooseOffer(sync);
-  const [first, second] = offer.bench as [string, string];
-  // 同じたねはバトル場とベンチの両方の候補に入る。ベンチに選ぶものと別のカードをバトル場に選ぶ。
-  const active = offer.active.find((id) => id !== first && id !== second)!;
   const seated = seatReducer(initialSeatState(0), sync);
 
   it("sync で局面と対戦の値をそろえる", () => {
     expect(seated.view).toBe(sync.view);
     expect(seated.matchId).toBe(match.matchId);
     expect(seated.spectatorToken).toBe(match.spectatorToken);
-    expect(setupOffer(seated)).toBe(sync.setup);
-  });
-
-  it("準備の選びかけは、同じ候補の局面が届き直しても残る", () => {
-    let state = seatReducer(seated, { t: "toggle-bench", instanceId: first });
-    state = seatReducer(state, { t: "choose-active", instanceId: active });
-    state = seatReducer(state, syncOf(match, 0));
-    expect(state.setupDraft).toEqual({ active, bench: [first] });
-  });
-
-  it("バトル場に選んだカードは、ベンチの選びかけから外す", () => {
-    // ベンチの候補はたねなので、バトル場の候補にも入っている。
-    expect(offer.active).toContain(first);
-    let state = seatReducer(seated, { t: "toggle-bench", instanceId: first });
-    state = seatReducer(state, { t: "choose-active", instanceId: first });
-    expect(state.setupDraft).toMatchObject({ active: first, bench: [] });
-  });
-
-  it("ベンチは空きの数までしか選べない", () => {
-    const narrow = seatReducer(initialSeatState(0), {
-      ...sync,
-      setup: { ...offer, benchSlots: 1 },
-    });
-    const full = seatReducer(narrow, { t: "toggle-bench", instanceId: first });
-    expect(seatReducer(full, { t: "toggle-bench", instanceId: second })).toBe(full);
-    expect(seatReducer(full, { t: "toggle-bench", instanceId: first }).setupDraft.bench).toEqual(
-      [],
-    );
-  });
-
-  it("候補から消えたカードは、選びかけから外す", () => {
-    const state = seatReducer(seated, { t: "toggle-bench", instanceId: first });
-    const next = seatReducer(state, {
-      ...sync,
-      setup: { ...offer, bench: offer.bench.filter((id) => id !== first) },
-    });
-    expect(next.setupDraft.bench).toEqual([]);
+    expect(seated.legalMoves).toBe(sync.legalMoves);
   });
 
   it("delta が見せた手札を運ばなければ、前に届いたものを残す", () => {
@@ -167,22 +82,25 @@ describe("座席の状態", () => {
     expect(next.stateVersion).toBe(sync.stateVersion + 1);
   });
 
-  it("決着したら、指せる手と選びかけと観戦トークンを捨てる", () => {
-    const chosen = seatReducer(seated, { t: "choose-active", instanceId: active });
-    const ended = seatReducer(chosen, endedOf(sync));
+  it("イベントは delta で届いたものを持ち、局面一式を受け取り直したら捨てる", () => {
+    const delta = deltaOf(sync);
+    const moved = seatReducer(seated, delta);
+    expect(moved.events).toBe(delta.events);
+    expect(seatReducer(moved, sync).events).toEqual([]);
+  });
+
+  it("決着したら、指せる手とイベントと観戦トークンを捨てる", () => {
+    const ended = seatReducer(seatReducer(seated, deltaOf(sync)), endedOf(sync));
     expect(ended.ended?.matchResult).toEqual({ kind: "concede", winner: 1, conceded: 0 });
     expect(ended.legalMoves).toBeNull();
+    expect(ended.events).toEqual([]);
     expect(ended.spectatorToken).toBeNull();
-    expect(setupOffer(ended)).toBeNull();
-    expect(ended.setupDraft).toEqual({ active: null, bench: [] });
-    expect(seatReducer(ended, { t: "toggle-bench", instanceId: first })).toBe(ended);
   });
 
   it("前の状態と受け取ったメッセージを書き換えない", () => {
     const before = structuredClone(seated);
     const message = structuredClone(sync);
     seatReducer(seated, message);
-    seatReducer(seated, { t: "toggle-bench", instanceId: first });
     seatReducer(seated, endedOf(message));
     expect(seated).toEqual(before);
     expect(message).toEqual(sync);
@@ -201,14 +119,13 @@ describe("座席の状態", () => {
 });
 
 describe("観戦の状態", () => {
-  const match = matchInSetup();
+  const match = newMatch("match-state");
   const sync: SpectatorSyncMessage = {
     t: "spectator-sync",
     stateVersion: match.version,
-    view: spectatorViewFor(match),
+    view: viewFor(match, "spectator"),
     firstPlayer: match.firstPlayer,
     toss: match.tossWinner,
-    toMove: toMove(match),
     seats: [
       { displayName: "あ", rating: 1500 },
       { displayName: "い", rating: null },
@@ -222,7 +139,6 @@ describe("観戦の状態", () => {
       stateVersion: sync.stateVersion + 1,
       events: [],
       view: sync.view,
-      toMove: sync.toMove,
     });
     expect(next.seats).toBe(sync.seats);
     expect(next.firstPlayer).toBe(match.firstPlayer);
@@ -241,7 +157,7 @@ describe("観戦の状態", () => {
 });
 
 describe("リプレイの状態", () => {
-  const match = matchInSetup();
+  const match = newMatch("match-state");
   const views: ReplayFrame["views"] = [viewFor(match, 0), viewFor(match, 1)];
   const frameAt = (ply: number, divergedAt: number | null = null): ReplayFrame => ({
     matchId: match.matchId,
@@ -275,6 +191,18 @@ describe("リプレイの状態", () => {
     expect(replayReducer(one, { t: "failed", asked: one.asked }).wanted).toBe(0);
     const two = replayReducer(one, { t: "ask", ply: 2 });
     expect(replayReducer(two, { t: "failed", asked: one.asked })).toBe(two);
+  });
+
+  it("前に描いた局面の次の 1 手を描いたときだけ、続きの局面とする", () => {
+    const first = replayReducer(opened, { t: "frame", asked: opened.asked, frame: frameAt(0) });
+    expect(first.stepped).toBe(false);
+    const next = replayReducer(first, { t: "frame", asked: first.asked, frame: frameAt(1) });
+    expect(next.stepped).toBe(true);
+    const jumped = replayReducer(next, { t: "frame", asked: next.asked, frame: frameAt(5) });
+    expect(jumped.stepped).toBe(false);
+    expect(
+      replayReducer(jumped, { t: "frame", asked: jumped.asked, frame: frameAt(4) }).stepped,
+    ).toBe(false);
   });
 
   it("再現できない地点が分かったら、辿れる上限をそこまで下げる", () => {

@@ -10,9 +10,7 @@ let knownIds: Set<string> | null = null;
 
 /** カードの表にある cardID か。表に無いものは公式へ読みに行かない（3.7 節）。 */
 function isKnownCardId(cardID: string): boolean {
-  knownIds ??= new Set(
-    catalog().cards.flatMap((card) => card.prints.map((print) => print.cardID)),
-  );
+  knownIds ??= new Set(catalog().cards.flatMap((card) => card.prints.map((print) => print.cardID)));
   return knownIds.has(cardID);
 }
 

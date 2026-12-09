@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Side } from "./describe.js";
+import type { View } from "./describe.js";
 import {
   initialPlayback,
   playbackReducer,
@@ -14,10 +14,8 @@ function frame(stateVersion: number, open: boolean): WatchFrame {
   return {
     stateVersion,
     open,
-    sides: [{} as Side, {} as Side],
-    stadium: null,
-    shuffled: [],
-    toMove: null,
+    view: {} as View,
+    events: [],
     moved: null,
     lines: [],
   };

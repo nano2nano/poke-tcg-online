@@ -233,7 +233,11 @@ export function SeatTable({
       ? "対戦は終わりました"
       : view !== null
         ? seatTurnText(
-            legalMoves !== null ? state.seat : view.outcome === null ? opponentOf(state.seat) : null,
+            legalMoves !== null
+              ? state.seat
+              : view.outcome === null
+                ? opponentOf(state.seat)
+                : null,
             state.seat,
           )
         : // コイントスに勝った座席が先攻か後攻かを選ぶまで、局面は届かない。
@@ -306,13 +310,7 @@ export function SeatTable({
         </div>
         <PokemonChoices value={pokemonChoices}>
           <ReadyAbilities value={abilities}>
-            <Board
-              name="seat"
-              view={view}
-              near={state.seat}
-              events={state.events}
-              drops={drops}
-            >
+            <Board name="seat" view={view} near={state.seat} events={state.events} drops={drops}>
               <div className="board-side">
                 <h2>
                   {state.firstPlayer !== null && (
@@ -617,11 +615,7 @@ function listMoves(moves: Move[] | null, context: MoveContext): Listed {
  * 個数を選ぶ選択の答え。「もう 1 個選びますか」の「はい」「いいえ」を並べると、いくつ選んだのかが
  * 読めないので、選べる数を並べる。ダメカンをのせ替える元のポケモンは、選ぶあいだ囲んでおく。
  */
-function countButtons(
-  moves: readonly Move[],
-  { chosen, max }: CountChoice,
-  { view }: MoveContext,
-) {
+function countButtons(moves: readonly Move[], { chosen, max }: CountChoice, { view }: MoveContext) {
   const answerIndex = (yes: boolean) =>
     moves.findIndex((move) => move.type === "confirm" && move.yes === yes);
   const more = answerIndex(true);
@@ -914,7 +908,11 @@ function ChoiceSheet({
     looking === null ? "" : `${looking.owner === seat ? "" : "相手の"}${PLACES[looking.zone]}`;
   // 見るのが一部だけの効果では、並べた枚数がその場所の枚数より少ない。
   const zoneCount =
-    looking?.zone === "hand" ? owner?.handCount : looking?.zone === "deck" ? owner?.deck : undefined;
+    looking?.zone === "hand"
+      ? owner?.handCount
+      : looking?.zone === "deck"
+        ? owner?.deck
+        : undefined;
   const heading =
     looking === null
       ? null
@@ -943,10 +941,9 @@ function ChoiceSheet({
       {/* 畳んでも、選ぶのをやめるボタンは残す。 */}
       <div id="moves" className="choice-body">
         {!folded && heading !== null && <h3>{heading}</h3>}
-        {!folded &&
-          buttons.every(({ move }) => move.type === "chooseDone") && (
-            <p className="choice-empty">選べるものはありません。</p>
-          )}
+        {!folded && buttons.every(({ move }) => move.type === "chooseDone") && (
+          <p className="choice-empty">選べるものはありません。</p>
+        )}
         {!folded && tiles.length > 0 && (
           <div
             id={looking === null ? undefined : "revealed-cards"}

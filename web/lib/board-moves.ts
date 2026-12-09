@@ -78,7 +78,10 @@ function drawnCards(view: View | null): Set<CardId> {
       ...side.discard.slice(-1),
       ...side.lost.slice(-1),
       ...side.prizesUp,
-      ...side.field.flatMap((pokemon) => [...(pokemon.stack?.slice(-1) ?? []), ...pokemon.attached]),
+      ...side.field.flatMap((pokemon) => [
+        ...(pokemon.stack?.slice(-1) ?? []),
+        ...pokemon.attached,
+      ]),
     ];
     for (const { card } of shown) drawn.add(card);
   }
@@ -181,4 +184,3 @@ export function boardMoves(
   );
   return { arrivals, departures, backs, shuffled: [...shuffled], renumbered };
 }
-

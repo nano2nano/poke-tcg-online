@@ -254,7 +254,7 @@ export function describeSummary(summary: MatchSummary): string {
 /**
  * 届いたイベントを、人に見せる結果へ直す。人に見せる文の無いイベントは落とす。
  * 名前は適用後と適用前の盤面から引く。きぜつしたポケモンは適用後の盤面にもういない。
- * 1 枚ずつ届くイベント（引く、トラッシュする、移す、サイドを取る）が続いたら、1 つにまとめる。
+ * 1 つずつ届くイベント（引く、トラッシュする、移す、サイドを取る、コインを投げる）が続いたら、1 つにまとめる。
  *
  * 効果を選びながら進めると、1 つの効果が何回かの局面に分かれて届く。局面の先頭の行が見出しでなければ、
  * 前の局面で始まった効果の続きである。
@@ -350,6 +350,7 @@ function foldKey(event: PlayerEvent): string | undefined {
   switch (event.type) {
     case "drew":
     case "prizeTaken":
+    case "coinFlipped":
       return `${event.type} ${event.player}`;
     case "discarded":
     case "moved": {
@@ -397,7 +398,7 @@ function describeRun(
     case "coinFlipped": {
       const results = run.flatMap((each) => (each.type === "coinFlipped" ? [each.heads] : []));
       return {
-        text: `${who(event.player)}のコイン: ${event.heads ? "オモテ" : "ウラ"}`,
+        text: `${who(event.player)}のコイン: ${results.map((heads) => (heads ? "オモテ" : "ウラ")).join("・")}`,
         coins: { results, faces: ["オモテ", "ウラ"] },
       };
     }
@@ -506,7 +507,9 @@ function describeRun(
       };
     case "looked": {
       const what =
-        event.defs === null ? `${event.count} 枚` : event.defs.map((def) => name(def)).join("・");
+        event.defs === null
+          ? `カード ${event.count} 枚`
+          : event.defs.map((def) => name(def)).join("・");
       return {
         text: `${who(event.player)}が${place(event.owner, event.zone, event.player)}の${what}を見た`,
         by: event.player,

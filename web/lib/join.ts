@@ -22,9 +22,7 @@ const CHOICE_KEY = "poke-deck-choice";
 export function storedDeckChoice(): DeckChoice | null {
   try {
     const choice = localStorage.getItem(CHOICE_KEY);
-    return choice === "sample" || /^saved:./.test(choice ?? "")
-      ? (choice as DeckChoice)
-      : null;
+    return choice === "sample" || /^saved:./.test(choice ?? "") ? (choice as DeckChoice) : null;
   } catch {
     return null;
   }

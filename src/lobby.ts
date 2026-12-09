@@ -281,7 +281,11 @@ export class Lobby {
    * AI との対戦は 1 人 1 局までにする。放っておかれた対戦も時間切れになるまでメモリに残るので、
    * 何局でも開けると、1 人で Durable Object のメモリを埋められる。
    */
-  private refuseBot(request: BotJoinRequest, known: Account | null, botDeck: DeckList): JoinOutcome | null {
+  private refuseBot(
+    request: BotJoinRequest,
+    known: Account | null,
+    botDeck: DeckList,
+  ): JoinOutcome | null {
     if (known === null) return accountMissing();
     const live = this.refuseLive(known.playerId);
     if (live !== null) return live;

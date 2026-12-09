@@ -455,9 +455,7 @@ export function Lobby({
 
         <section id="bot-join" className="panel">
           <h2>AI と対戦する</h2>
-          <p className="note">
-            AI と、上で選んだデッキで指します。レーティングは動きません。
-          </p>
+          <p className="note">AI と、上で選んだデッキで指します。レーティングは動きません。</p>
           <div className="fields">
             <label>
               AI

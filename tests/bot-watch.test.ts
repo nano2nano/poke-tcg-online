@@ -135,7 +135,10 @@ describe("AI どうしの対戦", () => {
   it("同じ AI どうしは、表示名で卓のどちらか見分けられる", async () => {
     const arena = newArena();
     const { match } = await opened(arena);
-    expect(match.seats.map((seat) => seat.displayName)).toEqual(["AI random（1）", "AI random（2）"]);
+    expect(match.seats.map((seat) => seat.displayName)).toEqual([
+      "AI random（1）",
+      "AI random（2）",
+    ]);
     concede(match, 0, 0);
     arena.hub.endMatch(match);
   });
