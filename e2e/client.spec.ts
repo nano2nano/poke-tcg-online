@@ -119,6 +119,19 @@ async function join(page: Page, room: string): Promise<void> {
  * **数えてから押す、の 2 段にしない。** 相手の手が届くたびに `#moves` は作り直されるので、
  * 数えた時点で並んでいた手が、押す時点では消えている。押してみて駄目なら相手の番である。
  */
+/**
+ * 覚えている座席を、画面を開く前に置く。開いてから置くと、置いた直後に画面が自分で卓へ移ることがあり、
+ * 接続を差し替える前の本物のサーバに「座席が見つからない」と断られて、置いた座席を捨てる。
+ * 置くのはタブごとに 1 度だけで、画面が捨てた座席を読み込み直しで置き直さない。
+ */
+async function storeSeat(page: Page, seat: { seat: 0 | 1; seatToken: string }): Promise<void> {
+  await page.addInitScript((stored) => {
+    if (sessionStorage.getItem("seat-stored") !== null) return;
+    sessionStorage.setItem("seat-stored", "1");
+    localStorage.setItem("poke-seat", stored);
+  }, JSON.stringify(seat));
+}
+
 async function playOne(page: Page): Promise<boolean> {
   try {
     // 番の中の手は畳んだ一覧に入るので、開いてから指す。開いた一覧は開いたままになる。
@@ -325,16 +338,20 @@ interface Seen {
   setup: boolean;
   /** この座席が答える選択の種類。答えるものが無ければ null。 */
   asked: Ask["type"] | null;
+  /** ポケモンを置く選択が届いたときの `stateVersion`。置く選択でなければ null。相手にも同じ版が届いている。 */
+  placingSince: number | null;
 }
 
 /** 局面を運ぶメッセージから、画面の文言を読まずに対戦のどこにいるかを知るための値を取り出す。 */
-function seenIn(message: ServerMessage): Seen | null {
-  if (message.t !== "sync" && message.t !== "delta") return null;
+function seenIn(message: ServerMessage, last: Seen | null): Seen | null {
+  if (message.t !== "sync" && message.t !== "delta") return last;
   const { view } = message;
+  const asked = view.pending.find(({ player }) => player === view.viewer)?.ask.type ?? null;
   return {
     stateVersion: message.stateVersion,
     setup: view.setup,
-    asked: view.pending.find(({ player }) => player === view.viewer)?.ask.type ?? null,
+    asked,
+    placingSince: asked === "place" ? (last?.placingSince ?? message.stateVersion) : null,
   };
 }
 
@@ -342,33 +359,41 @@ function lastSeen(page: Page): () => Seen | null {
   let seen: Seen | null = null;
   page.on("websocket", (socket) => {
     socket.on("framereceived", ({ payload }) => {
-      seen = seenIn(JSON.parse(String(payload))) ?? seen;
+      seen = seenIn(JSON.parse(String(payload)), seen);
     });
   });
   return () => seen;
 }
 
-/** 1 手指し、その局面が届くまで待つ。待たずに続けると、古い局面を見て次の手を選ぶ。 */
-async function advance(a: Page, b: Page, seen: () => Seen | null): Promise<void> {
-  const before = seen()?.stateVersion ?? -1;
+/**
+ * 1 手指し、その局面が届くまで待つ。待たずに続けると、古い局面を見て次の手を選ぶ。
+ * ポケモンを置く手の結果は指した座席にしか届かないので、どちらの画面が進んでもよい。
+ */
+async function advance(a: Page, b: Page): Promise<void> {
+  const versions = async () =>
+    (
+      await Promise.all(
+        [a, b].map((page) => page.locator("#table").getAttribute("data-state-version")),
+      )
+    ).join();
+  const before = await versions();
   expect(await playEither(a, b)).toBe(true);
-  await expect.poll(() => seen()?.stateVersion ?? -1).toBeGreaterThan(before);
+  await expect.poll(versions).not.toBe(before);
 }
 
 /** 対戦の準備を済ませる。 */
 async function finishSetup(a: Page, b: Page, seen: () => Seen | null): Promise<void> {
   await expect.poll(seen).not.toBeNull();
-  while (seen()?.setup) await advance(a, b, seen);
+  while (seen()?.setup) await advance(a, b);
 }
 
-/** `page` の座席がポケモンを置くところまで、対戦の準備を進める。 */
+/**
+ * `page` の座席がポケモンを置くところまで、対戦の準備を進める。たねポケモンが無くて引き直す座席は、
+ * 相手が先に置くのを待つ。そのあいだは `page` に何も届かないので、進んだかは両方の画面で見る。
+ */
 async function untilPlacing(page: Page, other: Page, seen: () => Seen | null): Promise<void> {
   await expect.poll(seen).not.toBeNull();
-  while (seen()?.asked !== "place") {
-    const before = seen()?.stateVersion ?? -1;
-    expect(await playOne(seen()?.asked === null ? other : page)).toBe(true);
-    await expect.poll(() => seen()?.stateVersion ?? -1).toBeGreaterThan(before);
-  }
+  while (seen()?.asked !== "place") await advance(page, other);
 }
 
 /** 実際のポケカと同じく、両者が同時に置く。片方が置き終えても、もう片方は置き続けられる。 */
@@ -376,12 +401,22 @@ test("対戦準備は、番を待たずに両座席がポケモンを置け、�
   browser,
   pageErrors,
 }) => {
-  const [a, b, close] = await openPair(browser, pageErrors);
-  const seenA = lastSeen(a);
-  const seenB = lastSeen(b);
-  await seatPair(a, b, `じゅんび-${Date.now()}`);
-  await untilPlacing(a, b, seenA);
-  await untilPlacing(b, a, seenB);
+  let [a, b, close] = await openPair(browser, pageErrors);
+  let seenA = lastSeen(a);
+  let seenB = lastSeen(b);
+  for (;;) {
+    await seatPair(a, b, `じゅんび-${Date.now()}`);
+    await untilPlacing(a, b, seenA);
+    await expect
+      .poll(() => seenB()?.stateVersion ?? -1)
+      .toBeGreaterThanOrEqual(seenA()?.placingSince ?? Infinity);
+    // たねポケモンが無くて引き直す座席がいる対戦では、片方ずつ置く。同時に置く対戦に会うまで作る。
+    if (seenB()?.asked === "place") break;
+    await close();
+    [a, b, close] = await openPair(browser, pageErrors);
+    seenA = lastSeen(a);
+    seenB = lastSeen(b);
+  }
 
   while (seenB()?.asked === "place") {
     const before = seenB()?.stateVersion ?? -1;
@@ -439,7 +474,7 @@ test("引き直しで見せた手札は、準備のあいだ開いた欄に並�
         const shown = view.players[view.viewer as 0 | 1].hand!.map(({ def }) => def);
         message.mulligans = [{ player: view.viewer === 0 ? 1 : 0, cards: shown }];
       }
-      seenA.last = seenIn(message) ?? seenA.last;
+      seenA.last = seenIn(message, seenA.last);
       client.send(JSON.stringify(message));
     });
   });
@@ -459,7 +494,7 @@ test("引き直しで見せた手札は、準備のあいだ開いた欄に並�
   // 対戦が始まってから開いた欄は、次の局面が届いても開いたままにする。
   await panel.locator("summary").click();
   await expect(panel).toHaveAttribute("open", "");
-  await advance(a, b, () => seenA.last);
+  await advance(a, b);
   await expect(panel).toHaveAttribute("open", "");
 
   await close();
@@ -806,11 +841,8 @@ test("読み込み直しても、指していた座席へ戻る", async ({ brows
  * 二度と出ない**ので、その人はこのブラウザで指せなくなる。
  */
 test("サーバが知らない座席を覚えていたら、マッチングの画面へ戻す", async ({ page }) => {
+  await storeSeat(page, { seat: 0, seatToken: "もう無い座席" });
   await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "もう無い座席" })),
-  );
-  await page.reload();
 
   await expect(page.locator("#join")).toBeVisible();
   await expect(page.locator("#table")).toBeHidden();
@@ -826,13 +858,10 @@ test("サーバが知らない座席を覚えていたら、マッチングの�
  * これを「サーバが座席を知らない」と読んで捨てると、続いている対戦へ戻れず時間切れで負ける。
  */
 test("繋がらずに閉じただけなら、座席を覚えたままマッチングの画面を出す", async ({ page }) => {
-  await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "つづいている座席" })),
-  );
+  await storeSeat(page, { seat: 0, seatToken: "つづいている座席" });
   // 何も届かないまま閉じる形を作る。
   await page.routeWebSocket(/\/ws\?/, (ws) => ws.close());
-  await page.reload();
+  await page.goto("./");
 
   // 開いた直後は盤面の画面が出るので、閉じたあとにしか起きないことを待ってから見る。
   await expect(page.locator("#join")).toBeVisible();
@@ -850,17 +879,15 @@ test("終わった座席を捨てても、別のタブが置いた座席は残�
   const stale = watch(await context.newPage(), pageErrors);
   const fresh = watch(await context.newPage(), pageErrors);
   const next = JSON.stringify({ seat: 1, seatToken: "あたらしい座席" });
-  await Promise.all([stale.goto("./"), fresh.goto("./")]);
-  await stale.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "おわった座席" })),
-  );
+  await fresh.goto("./");
+  await storeSeat(stale, { seat: 0, seatToken: "おわった座席" });
   // 古いタブが断られる前に、別のタブが新しい座席を置く。
   await stale.routeWebSocket(/\/ws\?/, async (ws) => {
     await fresh.evaluate((seat) => localStorage.setItem("poke-seat", seat), next);
     ws.send(JSON.stringify({ t: "error", message: "座席が見つからない", code: "seat-not-found" }));
     void ws.close();
   });
-  await stale.reload();
+  await stale.goto("./");
 
   await expect(stale.locator("#join")).toBeVisible();
   expect(await stale.evaluate(() => localStorage.getItem("poke-seat"))).toBe(next);
@@ -1112,10 +1139,7 @@ test("繋ぎ直しを待っているタブは、同じ座席を別のタブが�
 
 /** 繋がらない状態が続くあいだ、間を空けずに繋ぎに行くと、サーバが戻った瞬間に全員が押し寄せる。 */
 test("繋がらないあいだは、間隔を空けて繋ぎ直す", async ({ page }) => {
-  await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "つづいている座席" })),
-  );
+  await storeSeat(page, { seat: 0, seatToken: "つづいている座席" });
   let opened = 0;
   // 毎回、サーバが座席を知っている印を返してからすぐ切れる。繋がるたびに間隔を戻すと、
   // この形では 1 秒おきに繋ぎに行き続ける。
@@ -1124,7 +1148,7 @@ test("繋がらないあいだは、間隔を空けて繋ぎ直す", async ({ pa
     ws.send(JSON.stringify({ t: "pending", toss: null }));
     void ws.close();
   });
-  await page.reload();
+  await page.goto("./");
 
   await expect(page.locator("#connection")).toHaveAttribute("data-state", "reconnecting");
   await page.waitForTimeout(4_000);
@@ -1191,17 +1215,14 @@ test("観戦のリンクが通らなければ、そう出して終わる", async
  */
 test("`ping` に答えなくなった接続は、閉じるのを待たずに繋ぎ直す", async ({ page }) => {
   await page.clock.install();
-  await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "つづいている座席" })),
-  );
+  await storeSeat(page, { seat: 0, seatToken: "つづいている座席" });
   let opened = 0;
   // 1 本目は座席を知っている印を返したあと、閉じずに黙る。
   await page.routeWebSocket(/\/ws\?/, (ws) => {
     opened += 1;
     if (opened === 1) ws.send(JSON.stringify({ t: "pending", toss: null }));
   });
-  await page.reload();
+  await page.goto("./");
   await expect.poll(() => opened).toBe(1);
   // 印が画面に届くのを待つ。届く前に時計を進めると、印の無い接続として切られる。
   await page.waitForTimeout(500);
@@ -1221,10 +1242,7 @@ test("`ping` に答えなくなった接続は、閉じるのを待たずに繋�
  */
 test("タイマーが大きく遅れても、`ping` に答えている接続は切らない", async ({ page }) => {
   await page.clock.install();
-  await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "つづいている座席" })),
-  );
+  await storeSeat(page, { seat: 0, seatToken: "つづいている座席" });
   let opened = 0;
   let pings = 0;
   await page.routeWebSocket(/\/ws\?/, (ws) => {
@@ -1236,7 +1254,7 @@ test("タイマーが大きく遅れても、`ping` に答えている接続は�
       ws.send(JSON.stringify({ t: "pong" }));
     });
   });
-  await page.reload();
+  await page.goto("./");
   await expect.poll(() => opened).toBe(1);
   await page.waitForTimeout(500);
 
@@ -1771,7 +1789,7 @@ test("手を打って盤面を描き直しても、出ていた画像の要素�
       }),
       BOARD_IMAGES,
     );
-    await advance(a, b, seenA);
+    await advance(a, b);
     const drawn = seenA()?.stateVersion;
     if (drawn === undefined) throw new Error("局面が届いていない");
     await expect
@@ -2034,7 +2052,7 @@ test("カードにマウスを載せると横に大きく出て、外すと消�
     );
   for (let attempt = 0; !(await opponentCanMove()); attempt += 1) {
     expect(attempt).toBeLessThan(20);
-    await advance(a, b, seenA);
+    await advance(a, b);
   }
   await hand.last().hover();
   await expect(preview).toBeVisible();
@@ -2500,10 +2518,7 @@ async function openWith(
   reply?: (move: Move) => ServerMessage,
 ): Promise<{ move: Move; offered?: number[] }[]> {
   const sent: { move: Move; offered?: number[] }[] = [];
-  await page.goto("./");
-  await page.evaluate(() =>
-    localStorage.setItem("poke-seat", JSON.stringify({ seat: 0, seatToken: "混んだ局面" })),
-  );
+  await storeSeat(page, { seat: 0, seatToken: "混んだ局面" });
   await page.routeWebSocket(/\/ws\?/, (ws) => {
     ws.onMessage((raw) => {
       const message = JSON.parse(String(raw));
@@ -2513,7 +2528,7 @@ async function openWith(
     });
     ws.send(JSON.stringify(sync));
   });
-  await page.reload();
+  await page.goto("./");
   // 名前の表は盤面より遅れて届くことがあり、届くまでは見出しもカードもカードの識別子のまま描かれる。
   // 届く早さは開くたびに違うので、届く前に返すと、開き直した前後の見出しを比べたときに食い違う。
   await expect(page.locator("#table .card[data-def-id]").first()).not.toHaveAttribute(
@@ -3055,8 +3070,13 @@ test("対戦準備を出し終えて相手を待つあいだは、相手の番�
 
 test("2 枚 1 組のスタジアムは、左右それぞれの半分の画像を出す", async ({ page }) => {
   const { cards } = catalog();
-  const left = cards.find((def) => def.half === "first")!;
-  const right = cards.find((def) => def.half === "second" && def.name === left.name)!;
+  // エンジンの half は左右を言わないので、番号で見分ける。左の半分のほうが番号が若い。
+  const name = cards.find((def) => def.half !== null)!.name;
+  const halves = cards
+    .filter((def) => def.half !== null && def.name === name)
+    .sort((a, b) => a.prints[0]!.number!.localeCompare(b.prints[0]!.number!));
+  const left = halves[0]!;
+  const right = halves[1]!;
   const sync = crowdedSync(5);
   sync.legalMoves = [{ type: "endTurn" }];
   selfOf(sync).hand = [cardOf(901, left.defId), cardOf(902, right.defId)];

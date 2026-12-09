@@ -1,5 +1,4 @@
 engine-rust/
-engine-rust/
 wasm/
 node_modules/
 # TanStack Router が作る。手で整えても次のビルドで書き戻される。

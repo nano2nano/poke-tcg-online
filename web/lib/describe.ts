@@ -48,7 +48,8 @@ const TRAINER_KINDS: Record<string, string> = {
   tool: "ポケモンのどうぐ",
   stadium: "スタジアム",
 };
-const HALVES: Record<string, string> = { first: "左", second: "右" };
+// エンジンのカードの表は、右半分を first、左半分を second と呼ぶ。
+const HALVES: Record<string, string> = { first: "右", second: "左" };
 const CONDITIONS: Record<Condition, string> = {
   poisoned: "どく",
   burned: "やけど",
@@ -452,7 +453,8 @@ function describeRun(
         text: `${pokemon(event.fieldNo, null, [...views].reverse())}${event.type === "pokemonReturned" ? "" : "のカード"}を${PLACES[event.zone]}にもどした`,
       };
     case "prizeTaken": {
-      const left = views[0]?.players[event.player].prizes;
+      const side = views[0]?.players[event.player];
+      const left = side && side.prizes + side.prizesUp.length;
       return {
         text: `${who(event.player)}がサイドを ${run.length} 枚取った${left === undefined ? "" : `（残り ${left} 枚）`}`,
       };

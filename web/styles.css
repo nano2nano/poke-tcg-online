@@ -980,10 +980,10 @@ button[data-kind="attack"] {
  * 高さを合わせて端に寄せると半分がちょうど収まる。
  */
 .card[data-half="first"] img {
-  object-position: left;
+  object-position: right;
 }
 .card[data-half="second"] img {
-  object-position: right;
+  object-position: left;
 }
 /* 画像の無いときだけ、タイプの色を上の縁に出す。 */
 .card[data-kind="pokemon"]:not(:has(img)) {

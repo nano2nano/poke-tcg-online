@@ -7,6 +7,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,6 +27,17 @@ export function engineCommit(): string {
   const head = git("rev-parse", "HEAD");
   if (head === null) return "unknown";
   return engineHasLocalChanges() ? `${head}-dirty` : head;
+}
+
+/**
+ * カードデータにある公式の cardID。画像の転送（仕様 3.7 節）が、頼まれた cardID がカードの表にあるかを見るのに使う。
+ * 画像に答える Worker がそのためだけにエンジンのカードの表を作らずに済むよう、ビルドのときに埋め込む。
+ */
+export function cardIds(): string[] {
+  const defs = JSON.parse(readFileSync(join(ENGINE, "crates", "data", "cards.json"), "utf8")) as {
+    prints: { cardID: string }[];
+  }[];
+  return [...new Set(defs.flatMap((def) => def.prints.map((print) => print.cardID)))];
 }
 
 /** submodule に commit していない変更があるか。あれば commit はその中身を名乗れない。 */

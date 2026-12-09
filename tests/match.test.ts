@@ -7,12 +7,16 @@ import {
   concede,
   deciders,
   engineOutcome,
+  eventsFor,
   legalMovesFor,
+  opponent,
   submitMove,
   viewFor,
   type Match,
 } from "../src/match.js";
-import { finishSetup, newMatch, nextToMove, playToEnd } from "./helpers.js";
+import { toRecord } from "../src/log.js";
+import { replay } from "../src/replay.js";
+import { finishSetup, newMatch, nextToMove, playToEnd, seededUniform } from "./helpers.js";
 
 /** 対戦準備を済ませた、1 人だけが手を持つ対戦。 */
 function started(nonce: string, nowMs = 0): { match: Match; mover: Player; legal: Move[] } {
@@ -87,8 +91,9 @@ describe("手の受理", () => {
     }
   });
 
-  it("エンジンの誤りで進められない手は、記録に残して勝者なしで打ち切る", () => {
+  it("エンジンの誤りで進められない手は、記録に入れずに勝者なしで打ち切り、その記録は再生できる", () => {
     const { match, mover, legal } = started("submit-internal");
+    const moves = match.moves.length;
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(match.game, "apply").mockImplementation(() => {
       throw new ApplyError("internal", "テスト用の誤り");
@@ -98,7 +103,8 @@ describe("手の受理", () => {
     vi.restoreAllMocks();
     expect(engineOutcome(match)).toEqual({ winner: null, reason: "aborted" });
     expect(match.result).toMatchObject({ kind: "normal", winner: null });
-    expect(match.moves.at(-1)).toMatchObject({ seat: mover, move: legal[0] });
+    expect(match.moves).toHaveLength(moves);
+    expect(replay(toRecord(match)).failures).toEqual([]);
   });
 
   // 画面が絞り込んだかどうかは再生で作り直せないので、申告をそのまま持つしかない（6.2 節）。
@@ -163,20 +169,62 @@ describe("対戦準備", () => {
 
   it("2 人が同時に出すあいだは、どちらの座席の手も受け、相手の手で自分の版が古くなっても弾かない", () => {
     const match = placing("setup-both");
+    const known = match.version;
     const first = (legalMovesFor(match, 1) as Move[])[0] as Move;
-    expect(submitMove(match, 1, match.version, first, 0)).toEqual({ ok: true });
+    expect(submitMove(match, 1, known, first, 0)).toEqual({ ok: true });
     const second = (legalMovesFor(match, 0) as Move[])[0] as Move;
-    expect(submitMove(match, 0, match.version, second, 0)).toEqual({ ok: true });
+    expect(submitMove(match, 0, known, second, 0)).toEqual({ ok: true });
     expect(match.moves.slice(-2).map((move) => move.seat)).toEqual([1, 0]);
   });
 
-  it("同時に出しているあいだに出したポケモンは、相手にも観戦者にも見せない", () => {
-    const match = placing("setup-hidden");
-    const place = (legalMovesFor(match, 0) as Move[]).find((move) => move.type === "setupPlace");
-    expect(submitMove(match, 0, match.version, place as Move, 0)).toEqual({ ok: true });
-    expect(viewFor(match, 0).players[0].field[0]?.stack).toHaveLength(1);
-    expect(viewFor(match, 1).players[0].field).toEqual([]);
-    expect(viewFor(match, "spectator").players[0].field).toEqual([]);
+  // 配置の手を指した座席にしか届けないのは、ほかの人に届けるものが無いからである。あるのに届けないと、
+  // 相手の画面は古いまま止まる。たねポケモンが無くて引き直す座席を、相手が置きながら待たせる対戦も通す。
+  it("見せない手は、相手と観戦者の見え方も、相手の選べる手も変えず、イベントも出さない", () => {
+    let together = 0;
+    let alone = 0;
+    for (let nonce = 0; nonce < 60; nonce++) {
+      const match = newMatch(`setup-hidden-${nonce}`);
+      const uniform = seededUniform(nonce);
+      while (viewFor(match, "spectator").setup) {
+        const holding = deciders(match);
+        const seat = holding[Math.floor(uniform() * holding.length)] as Player;
+        const before = JSON.stringify([
+          viewFor(match, opponent(seat)),
+          legalMovesFor(match, opponent(seat)),
+          viewFor(match, "spectator"),
+        ]);
+        const legal = legalMovesFor(match, seat) as Move[];
+        const move = legal[Math.floor(uniform() * legal.length)] as Move;
+        expect(submitMove(match, seat, match.version, move, 0)).toEqual({ ok: true });
+        if (!match.lastMoveHidden) continue;
+        if (holding.length === 2) together += 1;
+        else alone += 1;
+        expect(
+          JSON.stringify([
+            viewFor(match, opponent(seat)),
+            legalMovesFor(match, opponent(seat)),
+            viewFor(match, "spectator"),
+          ]),
+        ).toBe(before);
+        expect(eventsFor(match, opponent(seat))).toEqual([]);
+        expect(eventsFor(match, "spectator")).toEqual([]);
+      }
+    }
+    expect(together).toBeGreaterThan(0);
+    expect(alone).toBeGreaterThan(0);
+  });
+
+  it("置き終えた相手を待たせている座席の手も、版が古くても弾かない", () => {
+    const match = placing("setup-wait");
+    const known = match.version;
+    while (deciders(match).includes(1)) {
+      const legal = legalMovesFor(match, 1) as Move[];
+      const move = legal.find((each) => each.type === "setupDone") ?? (legal[0] as Move);
+      submitMove(match, 1, match.version, move, 0);
+    }
+    expect(deciders(match)).toEqual([0]);
+    const place = (legalMovesFor(match, 0) as Move[])[0] as Move;
+    expect(submitMove(match, 0, known, place, 0)).toEqual({ ok: true });
   });
 });
 

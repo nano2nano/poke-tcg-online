@@ -481,7 +481,7 @@ export class MatchHub {
       this.botResigns(match, seat);
       return;
     }
-    this.broadcastDelta(match, { seat, move });
+    this.broadcastDelta(match, true);
     if (match.result !== null) this.endMatch(match);
   }
 
@@ -565,10 +565,9 @@ export class MatchHub {
       );
     }
     for (const match of registry.live()) {
-      const seat = deciders(match).find((each) => this.abandoned(match, each));
-      if (seat === undefined) continue;
       try {
-        if (abandon(match, seat, this.now())) this.endMatch(match);
+        const seat = deciders(match).find((each) => this.abandoned(match, each));
+        if (seat !== undefined && abandon(match, seat, this.now())) this.endMatch(match);
       } catch (error) {
         console.error(`対戦を終われなかった（${match.matchId}）:`, error);
       }
@@ -591,17 +590,28 @@ export class MatchHub {
     return this.now() - Math.max(leftAtMs, sinceMs) >= ABSENCE_LIMIT_MS;
   }
 
-  /** `moved` は AI どうしの対戦で、いま指された手である。観戦者にはその対戦でだけ見せる（7.4 節）。 */
-  private broadcastDelta(match: Match, moved: { seat: Player; move: Move } | null = null): void {
+  /**
+   * 最後の手の結果を配る。AI が指した手そのものは、観戦者に AI どうしの対戦でだけ見せる（7.4 節）。
+   *
+   * 見せない配置の手（`lastMoveHidden`）は、指した座席にだけ届ける。AI どうしの対戦は、観戦者が両座席を見ているので届ける。
+   */
+  private broadcastDelta(match: Match, byBot = false): void {
+    const last = match.moves.at(-1);
+    if (last === undefined) return;
+    const hidden = match.lastMoveHidden;
     const perMatch = this.sockets.get(match.matchId);
     for (const seat of [0, 1] as Player[]) {
       const socket = perMatch?.get(seat);
-      if (socket !== undefined) send(socket, this.deltaFor(match, seat));
+      if (socket !== undefined && (!hidden || seat === last.seat)) {
+        send(socket, this.deltaFor(match, seat));
+      }
     }
-    this.driveBot(match);
+    // 届けていない局面を、人の画面が見せ終えることは無い。
+    this.driveBot(match, hidden && byBot);
     const watching = this.spectators.get(match.matchId);
-    if (watching === undefined) return;
+    if (watching === undefined || (hidden && !botsOnly(match))) return;
     // 観戦者はみな同じ値を受けるので、組み立ても JSON にするのも 1 度で足りる。
+    const moved = byBot ? { seat: last.seat, move: last.move } : null;
     const delta = serialize(this.spectatorDeltaFor(match, moved));
     for (const socket of watching) socket.send(delta);
   }

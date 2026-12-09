@@ -854,7 +854,7 @@ function DeckPile({ count, side }: { count: number; side: BoardSide }) {
 }
 
 const halfRank = (card: { stadiumHalf?: string } | undefined) =>
-  card?.stadiumHalf === "second" ? 1 : 0;
+  card?.stadiumHalf === "first" ? 1 : 0;
 
 /** トレーナーズやスタジアムは、盤面の真ん中へ落として使う。2 枚を組み合わせたスタジアムは、2 枚とも並べる。 */
 export const Stadium = memo(function Stadium({

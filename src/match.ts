@@ -115,6 +115,11 @@ export interface Match {
   /** 1 手の適用ごとに 1 増える（2.2 節）。 */
   version: number;
   moves: LoggedMove[];
+  /**
+   * 最後の手が、相手にも観戦者にも見せない配置の手か（2.4 節）。配る層は、その手の結果を指した座席にだけ届ける。
+   * 届けると、相手が何枚置いたかと置き終えたかが、届いた数から読める。
+   */
+  lastMoveHidden: boolean;
   /** 座席ごとの、今の手を考え始めた時刻。対戦準備では両座席が同時に考える。 */
   thinkingSinceMs: [number, number];
   result: MatchResult | null;
@@ -156,6 +161,7 @@ export function createMatch(options: CreateMatchOptions): Match {
     mulligans: revealedHands(game.events("spectator")),
     version: 0,
     moves: [],
+    lastMoveHidden: false,
     thinkingSinceMs: [options.nowMs, options.nowMs],
     result: null,
     endedAt: null,
@@ -190,9 +196,11 @@ export function submitMove(
   const holding = deciders(match);
   if (holding.length === 0) return { ok: false, reason: "match-over" };
   if (!holding.includes(seat)) return { ok: false, reason: "not-your-turn" };
-  if (stateVersion !== match.version) return { ok: false, reason: "stale-version" };
-
   const legal = match.game.legalMoves(seat);
+  // 同時の配置では、相手の手は自分の画面に届かない（`lastMoveHidden`）。版番号が食い違うのは画面が古いからではない。
+  if (stateVersion !== match.version && !legal.some(isPlacement)) {
+    return { ok: false, reason: "stale-version" };
+  }
   const wanted = canonical(move);
   const chosen = legal.findIndex((candidate) => canonical(candidate) === wanted);
   if (chosen < 0) return { ok: false, reason: "illegal-move" };
@@ -201,8 +209,15 @@ export function submitMove(
     match.game.apply(seat, legal[chosen] as Move);
   } catch (error) {
     if (!(error instanceof ApplyError) || error.rejection !== "internal") throw error;
-    console.error(`エンジンの誤りで対戦を打ち切る（${match.matchId}）:`, error);
+    // 適用できなかった手は記録に入れない。入れると、再生が同じ手で止まり、打ち切りの決着まで届かない。
+    console.error(
+      `エンジンの誤りで対戦を打ち切る（${match.matchId}、座席 ${seat} の手 ${wanted}）:`,
+      error,
+    );
     match.game.abort();
+    match.lastMoveHidden = false;
+    finish(match, { kind: "normal", winner: null }, nowMs);
+    return { ok: true };
   }
   match.version += 1;
   match.moves.push({
@@ -218,9 +233,13 @@ export function submitMove(
   match.mulligans.push(...revealedHands(events));
   // 手番が移った座席と、引き直して新しい手札が来た座席は、ここから考え始める。
   const before = new Set(holding);
-  for (const next of deciders(match)) {
+  const after = deciders(match);
+  for (const next of after) {
     if (next === seat || !before.has(next)) match.thinkingSinceMs[next] = nowMs;
   }
+  match.lastMoveHidden =
+    isPlacement(legal[chosen] as Move) &&
+    after.some((each) => match.game.legalMoves(each).some(isPlacement));
   for (const event of events) {
     if (event.type === "mulligan") match.thinkingSinceMs[event.player] = nowMs;
   }
@@ -228,6 +247,10 @@ export function submitMove(
   const outcome = match.game.view("spectator").outcome;
   if (outcome !== null) finish(match, { kind: "normal", winner: outcome.winner }, nowMs);
   return { ok: true };
+}
+
+function isPlacement(move: Move): boolean {
+  return move.type === "setupPlace" || move.type === "setupDone";
 }
 
 /** 欄の並びに依らずに 2 つの手を比べるための文字列。座席から届いた手は、欄の順がエンジンの出す順と同じとは限らない。 */

@@ -121,7 +121,7 @@ export function replay(record: MatchRecord, fingerprint?: ReplayFingerprint): Re
   }
 
   if (applied === record.moves.length) {
-    concedeAsRecorded(game, record);
+    endAsRecorded(game, record);
     const actual = game.view("spectator").outcome;
     if (!outcomesEqual(actual, record.outcome)) {
       failures.push({ kind: "outcome-mismatch", expected: record.outcome, actual });
@@ -137,14 +137,17 @@ export function replay(record: MatchRecord, fingerprint?: ReplayFingerprint): Re
 }
 
 /**
- * 投了か放置で終わった記録なら、負けた座席に負けを認めさせる。どちらも手の列には入らず、
- * `matchResult` だけが持つ。手の列だけで対戦が終わっていれば何もしない。
+ * 手の列に入らない終わり方を、記録のとおりに局へ伝える。投了と放置は `matchResult` が持ち、負けた座席に
+ * 負けを認めさせる。エンジンの誤りによる打ち切りは `outcome` が持つ。手の列だけで終わっていれば何もしない。
  */
-export function concedeAsRecorded(game: Game, record: MatchRecord): void {
+export function endAsRecorded(game: Game, record: MatchRecord): void {
   const result = record.matchResult;
-  if (result.kind === "normal") return;
   try {
-    game.concede(result.kind === "concede" ? result.conceded : result.timedOut);
+    if (result.kind !== "normal") {
+      game.concede(result.kind === "concede" ? result.conceded : result.timedOut);
+    } else if (record.outcome?.reason === "aborted") {
+      game.abort();
+    }
   } catch (error) {
     if (!(error instanceof ApplyError) || error.rejection !== "game-over") throw error;
   }

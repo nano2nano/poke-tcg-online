@@ -112,14 +112,24 @@ async function getJson(path: string): Promise<JsonBody> {
  * 2 つの座席が同時に指そうとすることは起きない。**
  * コイントスに勝ったら後攻を選ぶ。先攻を明示で渡して局を作る道も、再生まで通す。
  */
+/** 対戦準備のあいだに、自分の手の返事でないのに届いた、イベントの無い局面。相手が配置の手を指したことが伝わっている。 */
+const unsolicited: string[] = [];
+
 function seatClient(
   { seat, seatToken }: Seated,
   ended: (message: ServerMessage) => void,
 ): WebSocket {
   const socket = new WebSocket(`ws://${base}/ws?seatToken=${seatToken}`);
   opened.add(socket);
+  let awaiting = 0;
   socket.on("message", (raw) => {
     const message = JSON.parse((raw as Buffer).toString()) as ServerMessage;
+    if (message.t === "delta" || message.t === "reject") {
+      if (awaiting > 0) awaiting -= 1;
+      else if (message.t === "delta" && message.view.setup && message.events.length === 0) {
+        unsolicited.push(`座席${seat} 版${message.stateVersion}`);
+      }
+    }
     if (message.t === "ended") {
       ended(message);
       return;
@@ -136,6 +146,7 @@ function seatClient(
       stateVersion: message.stateVersion,
       move: legal[0]!,
     };
+    awaiting += 1;
     socket.send(JSON.stringify(move));
   });
   return socket;
@@ -395,6 +406,7 @@ describe("マッチングから決着まで", () => {
     });
 
     await done;
+    expect(unsolicited).toEqual([]);
     expect((await getJson("/api/status")).liveMatches).toBe(idleCount);
     for (const ending of endings) {
       expect(ending.t).toBe("ended");

@@ -37,7 +37,7 @@ interface Arena {
   finished: MatchRecord[];
 }
 
-function newArena(): Arena {
+function newArena(botDelayMs = 0): Arena {
   const registry = new MatchRegistry();
   const accounts = new AccountStore(storage.db);
   const finished: MatchRecord[] = [];
@@ -48,7 +48,7 @@ function newArena(): Arena {
     lobby: new Lobby(registry, accounts),
     hub: new MatchHub({
       registry,
-      botDelayMs: 0,
+      botDelayMs,
       watchDelayMs: 0,
       onFinish: (record) => finished.push(record),
     }),
@@ -172,6 +172,56 @@ describe("AI どうしの対戦を立てる", () => {
       code: BOT_WATCH_FULL,
     });
   });
+
+  // 同時の配置の手は相手の画面に届かないので、待っても見せ終えたという知らせは来ない。
+  it("人が置き終えたあとに AI が続けて置くとき、人の画面の知らせを待たない", async () => {
+    const placer: Bot = {
+      identity: { name: "placer" },
+      choose: (_view, legal) =>
+        Math.max(
+          0,
+          legal.findIndex((move) => move.type === "setupPlace"),
+        ),
+    };
+    let followed = false;
+    for (let attempt = 0; attempt < 20 && !followed; attempt++) {
+      // AI を人より遅くして、人が先に置き終えるようにする。
+      const arena = newArena(20);
+      const { account, secret } = await arena.accounts.create("ひと", 0);
+      const joined = arena.lobby.joinBot({ secret, deck: decks[0] }, account, placer, decks[1]);
+      if (!joined.ok || !("seat" in joined)) throw new Error("AI と対戦できなかった");
+      startTossed(arena.registry);
+      const { seatToken } = joined.seat;
+      const match = arena.registry.bySeatToken(seatToken)!.match;
+      let started = () => {};
+      const setupOver = new Promise<void>((done) => (started = done));
+      const human: SeatSocket = {
+        send(data) {
+          const message = JSON.parse(data) as ServerMessage;
+          if (message.t !== "sync" && message.t !== "delta") return;
+          if (!message.view.setup) return started();
+          const stateVersion = message.stateVersion;
+          const legal = message.legalMoves ?? [];
+          const move = legal.find((each) => each.type === "setupDone") ?? legal[0];
+          setTimeout(() => {
+            arena.hub.handle(human, seatToken, { t: "shown", stateVersion });
+            if (move !== undefined) {
+              arena.hub.handle(human, seatToken, { t: "move", stateVersion, move });
+            }
+          }, 0);
+        },
+        close() {},
+      };
+      arena.hub.attach(human, seatToken);
+      await setupOver;
+      const sources = match.moves.map((move) => move.source);
+      concede(match, 0, 0);
+      arena.hub.endMatch(match);
+      // 待たなかったことが分かるのは、人が置き終えたあとに AI が続けて指したときである。
+      followed = sources.length - 1 - sources.lastIndexOf("human") > 1;
+    }
+    expect(followed).toBe(true);
+  }, 5_000);
 
   it("人が座る対戦の観戦者には、座席の射影も指された手も届かない", async () => {
     const arena = newArena();

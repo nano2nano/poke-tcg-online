@@ -180,12 +180,11 @@ describe("対戦準備", () => {
       let latest = await Promise.all(seats.map((seat) => seat.next()));
       while (latest[0]!.view.setup) {
         const mover = latest.findIndex((message) => message.legalMoves !== null);
+        const move = latest[mover]!.legalMoves[0];
+        // 引き直しは宣言のあいだに済む。ポケモンを置く手の結果は、指した座席にしか届かない。
+        if (move.type !== "declare") break;
         seats[mover]!.socket.send(
-          JSON.stringify({
-            t: "move",
-            stateVersion: latest[mover]!.stateVersion,
-            move: latest[mover]!.legalMoves[0],
-          }),
+          JSON.stringify({ t: "move", stateVersion: latest[mover]!.stateVersion, move }),
         );
         latest = await Promise.all(seats.map((seat) => seat.next()));
         for (const delta of latest) expect(delta.t).toBe("delta");

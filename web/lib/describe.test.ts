@@ -46,6 +46,14 @@ describe("describeEvents", () => {
     ]);
   });
 
+  it("サイドの残りの枚数には、表にしたサイドも数える", () => {
+    const shown = board("pikachu", 3);
+    shown.players[0].prizesUp = [card(30, "pikachu")];
+    expect(
+      texts([{ type: "prizeTaken", player: 0, moved: transfer("prizes", "hand") }], [shown]),
+    ).toEqual(["あがサイドを 1 枚取った（残り 4 枚）"]);
+  });
+
   it("続けて引いたカードは 1 つに畳み、枚数を書く。別の座席が引いたぶんは畳まない", () => {
     const drew = (player: Player): PlayerEvent => ({
       type: "drew",
@@ -277,8 +285,8 @@ describe("rejectText", () => {
 describe("cardSubtitle", () => {
   it("2 枚 1 組のスタジアムは、同じ名前でも左右で面の下の段が違う", () => {
     const half = { name: "伝説の海溝", kind: "trainer", trainerKind: "stadium" } as const;
-    const left = cardSubtitle({ ...half, stadiumHalf: "first" });
-    const right = cardSubtitle({ ...half, stadiumHalf: "second" });
+    const right = cardSubtitle({ ...half, stadiumHalf: "first" });
+    const left = cardSubtitle({ ...half, stadiumHalf: "second" });
     expect(left).not.toBe(right);
     expect(left).not.toBe(cardSubtitle(half));
   });
