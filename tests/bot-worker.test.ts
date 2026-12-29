@@ -83,7 +83,7 @@ async function recordOf(playerId: string): Promise<MatchRecord | undefined> {
 describe("AI と対戦する", () => {
   it("置いた AI が一覧に出る", async () => {
     const response = await fetch(`http://${worker.host}/api/bots`);
-    expect(await response.json()).toEqual({ bots: ["learned"] });
+    expect(await response.json()).toEqual({ bots: [{ name: "learned", decks: [] }] });
   });
 
   it("置いていない AI は断る", async () => {

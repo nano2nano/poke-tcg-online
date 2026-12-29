@@ -5,7 +5,12 @@ import type { WatchOutcome } from "../../src/lobby.js";
 import { accountKey, accountQuery, storedSecret } from "../lib/account.js";
 import { messageOf, postJson } from "../lib/api.js";
 import { useSavedDecks } from "../lib/deck.js";
-import { botListQuery, deckRequest, isListed, type DeckChoice } from "../lib/join.js";
+import {
+  botDeckRequest,
+  botListQuery,
+  resolveBotDeckChoice,
+  type BotDeckChoice,
+} from "../lib/join.js";
 import { DeckOptions, UnplayableNote } from "./deck-options.js";
 
 /**
@@ -13,24 +18,27 @@ import { DeckOptions, UnplayableNote } from "./deck-options.js";
  *
  * 立てた対戦が終わっていなければ、サーバはその観戦トークンを返して断る。そのときもそこへ移る。
  *
- * デッキは AI と対戦する欄と同じく、保存したデッキとサンプルデッキから選ぶ。
+ * デッキは AI と対戦する欄と同じく、その AI が学習で握っていたデッキ、保存したデッキ、サンプルデッキから選ぶ。
  */
 export function BotWatchForm() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const bots = useQuery(botListQuery);
-  const botNames = bots.data?.bots ?? [];
+  const botList = bots.data?.bots ?? [];
+  const botNames = botList.map((listing) => listing.name);
   const savedDecks = useSavedDecks().decks.data ?? [];
   const [picked, setPicked] = useState<[Pick, Pick]>([{}, {}]);
   const [status, setStatus] = useState("");
   const [requesting, setRequesting] = useState(false);
 
-  // 選んだデッキが一覧から消えたら（消した保存したデッキ）、選ぶ前のサンプルデッキに戻す。
   const chosen = ([0, 1] as const).map((seat) => {
-    const deck = picked[seat].deck;
+    const bot = picked[seat].bot ?? botNames[0] ?? "";
+    const learned = botList.find((listing) => listing.name === bot)?.decks ?? [];
+    const deck = resolveBotDeckChoice(picked[seat].deck ?? null, savedDecks, learned);
     return {
-      bot: picked[seat].bot ?? botNames[0] ?? "",
-      deck: deck !== undefined && isListed(deck, savedDecks) ? deck : ("sample" as const),
+      bot,
+      learned,
+      deck,
       saved: savedDecks.find(({ deckId }) => `saved:${deckId}` === deck) ?? null,
     };
   });
@@ -46,7 +54,9 @@ export function BotWatchForm() {
     await queryClient.fetchQuery(accountQuery());
     const secret = storedSecret();
     if (secret === null) throw new Error("プレイヤーを用意できなかった");
-    const decks = await Promise.all(chosen.map((seat) => deckRequest(seat.deck, savedDecks)));
+    const decks = await Promise.all(
+      chosen.map((seat) => botDeckRequest(seat.deck, savedDecks, seat.learned)),
+    );
     const outcome = await postJson<WatchOutcome>("/api/watch-bots", {
       secret,
       bots: chosen.map((seat) => seat.bot),
@@ -104,9 +114,9 @@ export function BotWatchForm() {
                 <select
                   id={`watch-deck-${seat}`}
                   value={chosen[seat]!.deck}
-                  onChange={(event) => pick(seat, { deck: event.target.value as DeckChoice })}
+                  onChange={(event) => pick(seat, { deck: event.target.value as BotDeckChoice })}
                 >
-                  <DeckOptions saved={savedDecks} />
+                  <DeckOptions saved={savedDecks} learned={chosen[seat]!.learned.length} />
                 </select>
               </label>
               {chosen[seat]!.saved !== null && chosen[seat]!.saved.errors.length > 0 && (
@@ -144,5 +154,5 @@ export function BotWatchForm() {
 
 interface Pick {
   bot?: string;
-  deck?: DeckChoice;
+  deck?: BotDeckChoice;
 }

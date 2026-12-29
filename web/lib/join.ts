@@ -3,6 +3,7 @@
  */
 
 import type { DeckList } from "../../src/deck.js";
+import type { BotListing } from "../../src/bots.js";
 import type { ClaimOutcome, JoinOutcome, Seated } from "../../src/lobby.js";
 import { queryOptions } from "@tanstack/react-query";
 import { getJson, postJson } from "./api.js";
@@ -47,6 +48,46 @@ export function resolveDeckChoice(
   if (picked !== null && isListed(picked, saved)) return picked;
   const playable = saved.find(({ errors }) => errors.length === 0);
   return playable === undefined ? "sample" : `saved:${playable.deckId}`;
+}
+
+/**
+ * AI に握らせるデッキの選び方。`learned:<順位 - 1>` は、その AI が学習のループで握っていたデッキ（仕様 7.3 節）。
+ * AI ごとに違うので、このブラウザには残さない。
+ */
+export type BotDeckChoice = DeckChoice | `learned:${number}`;
+
+/**
+ * AI に握らせるデッキ。選んでいなければ、その AI が学習で握っていたデッキの 1 位にする。方策はそのデッキで育っている。
+ * AI を替えて、選んだ順位のデッキが無くなったときも同じである。学習のデッキを持たない AI には、自分のデッキと同じ決め方をする。
+ */
+export function resolveBotDeckChoice(
+  picked: BotDeckChoice | null,
+  saved: readonly SavedDeck[],
+  learned: readonly DeckList[],
+): BotDeckChoice {
+  const rank = learnedRank(picked);
+  if (rank !== null)
+    return rank < learned.length ? `learned:${rank}` : resolveBotDeckChoice(null, saved, learned);
+  if (picked !== null && isListed(picked as DeckChoice, saved)) return picked;
+  return learned.length > 0 ? "learned:0" : resolveDeckChoice(null, saved);
+}
+
+function learnedRank(choice: BotDeckChoice | null): number | null {
+  const found = /^learned:(\d+)$/.exec(choice ?? "");
+  return found === null ? null : Number(found[1]);
+}
+
+/** AI に握らせるデッキとして送るもの。 */
+export async function botDeckRequest(
+  choice: BotDeckChoice,
+  saved: readonly SavedDeck[],
+  learned: readonly DeckList[],
+): Promise<DeckList> {
+  const rank = learnedRank(choice);
+  if (rank === null) return deckRequest(choice as DeckChoice, saved);
+  const deck = learned[rank];
+  if (deck === undefined) throw new Error("選んだデッキが見つかりません");
+  return deck;
 }
 
 /** 選んだデッキが、いまの一覧にあるか。サンプルデッキはいつもある。 */
@@ -110,10 +151,10 @@ export function liveSeatOf(outcome: JoinOutcome): Seated | null {
   return outcome.seat ?? null;
 }
 
-/** AI の名前の一覧。AI と対戦する欄と、AI どうしの対戦を立てる欄が同じ答えを使う。 */
+/** AI の一覧。AI と対戦する欄と、AI どうしの対戦を立てる欄が同じ答えを使う。 */
 export const botListQuery = queryOptions({
   queryKey: ["bots"],
-  queryFn: () => getJson<{ bots: string[] }>("/api/bots"),
+  queryFn: () => getJson<{ bots: BotListing[] }>("/api/bots"),
   staleTime: Infinity,
 });
 

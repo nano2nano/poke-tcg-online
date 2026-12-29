@@ -7,6 +7,8 @@
  */
 
 import type { R2Bucket } from "@cloudflare/workers-types/index.ts";
+import { z } from "zod";
+import { DECK_SIZE, deckFromEntries, type DeckList } from "./deck.js";
 import { botBuild, Policy, type Game, type Player } from "./engine.js";
 
 /** AI のファイルの保存先。対局ログ（`matches/`）と同じバケットの別の接頭辞である。 */
@@ -65,22 +67,50 @@ function cryptoUniform(): number {
 /** AI のファイルの先頭にあるマジックナンバー。そのあとに、ヘッダーの長さ（4 バイト）とヘッダーの JSON が続く。 */
 const MAGIC = new TextEncoder().encode("PKBOT1\n");
 
+/** 一覧に出す学習のデッキの数の上限。だれでも頼める一覧の答えを、置かれたファイルしだいで膨らませない。 */
+const LEARNED_DECK_LIMIT = 16;
+
 /** 一覧のために読むファイルの頭の長さ。ヘッダーがここに収まらないファイルは、一覧に出さない。 */
 const HEAD_BYTES = 65_536;
 
-/** ファイルの頭 `head` が、組み込んだエンジンと方策の版を名乗るか。読めないファイルを一覧から外すのに使う。 */
-export function namesThisBuild(head: Uint8Array): boolean {
-  if (MAGIC.some((byte, at) => head[at] !== byte)) return false;
+/** 一覧の 1 行。`decks` は、学習のループがその方策に握らせていたデッキで、順位の高い順に並ぶ。 */
+export interface BotListing {
+  name: string;
+  decks: DeckList[];
+}
+
+const headerSchema = z.object({
+  engine: z.string(),
+  policy: z.string(),
+  decks: z
+    .array(
+      z.object({
+        rank: z.number(),
+        deck: z.array(z.tuple([z.string(), z.number().int().min(1).max(DECK_SIZE)])).max(DECK_SIZE),
+      }),
+    )
+    .max(LEARNED_DECK_LIMIT),
+});
+
+/**
+ * ファイルの頭 `head` のヘッダーにある、学習のデッキ。組み込んだエンジンと方策の版を名乗らないファイルと、
+ * ヘッダーを読めないファイルは null で、一覧に出さない。
+ */
+export function learnedDecks(head: Uint8Array): DeckList[] | null {
+  if (MAGIC.some((byte, at) => head[at] !== byte)) return null;
   try {
     // 頭に収まらないヘッダーと、JSON でないヘッダーは、ここで投げる。
     const length = new DataView(head.buffer, head.byteOffset).getUint32(MAGIC.length, true);
     const start = MAGIC.length + 4;
     const text = new TextDecoder().decode(head.subarray(start, start + length));
-    const header = JSON.parse(text) as { engine?: unknown; policy?: unknown };
+    const header = headerSchema.parse(JSON.parse(text));
     const build = botBuild();
-    return header.engine === build.engine && header.policy === build.policy;
+    if (header.engine !== build.engine || header.policy !== build.policy) return null;
+    return header.decks
+      .sort((one, other) => one.rank - other.rank)
+      .map(({ deck }) => deckFromEntries(deck.map(([defId, count]) => ({ defId, count }))));
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -104,9 +134,9 @@ const LOAD_TIMEOUT_MS = 30_000;
 export class BotStore {
   /** キャッシュ。名前 → 読んだときの etag と AI。置き換えられたファイルは etag で見分けて読み直す。 */
   private readonly loaded = new Map<string, { etag: string; bot: Bot }>();
-  private listed: { atMs: number; names: Promise<string[]> } | null = null;
-  /** etag → そのファイルを一覧に出すか。同じファイルの頭を、一覧のたびに読み直さない。 */
-  private readonly listable = new Map<string, boolean>();
+  private listed: { atMs: number; listings: Promise<BotListing[]> } | null = null;
+  /** etag → そのファイルの学習のデッキ。一覧に出さないファイルは null。同じファイルの頭を、一覧のたびに読み直さない。 */
+  private readonly heads = new Map<string, DeckList[] | null>();
   /**
    * 読み込みを 1 つずつ並べる。読んでいるあいだはファイルのバイト列を抱える。
    * 並べれば、同時にいくつ頼まれても抱えるのは 1 つで（上限で諦めた読み込みが残っていなければ）、
@@ -120,26 +150,26 @@ export class BotStore {
   ) {}
 
   /**
-   * 選べる AI の名前。組み込んだエンジンと方策の版を名乗らないファイルは出さない。エンジンか AI を上げる前後には
+   * 選べる AI。組み込んだエンジンと方策の版を名乗らないファイルは出さない。エンジンか AI を上げる前後には
    * 両方の版のファイルが置かれるので、出すと、選んでも断られる名前が並ぶ。
    *
    * 並べている途中の一覧も覚える。空のときに同時に頼まれても、R2 を並べるのは 1 回である。
    */
-  list(): Promise<string[]> {
+  list(): Promise<BotListing[]> {
     const nowMs = this.now();
-    if (this.listed !== null && nowMs - this.listed.atMs < LIST_TTL_MS) return this.listed.names;
-    const names = this.listAll();
-    const listed = { atMs: nowMs, names };
+    if (this.listed !== null && nowMs - this.listed.atMs < LIST_TTL_MS) return this.listed.listings;
+    const listings = this.listAll();
+    const listed = { atMs: nowMs, listings };
     this.listed = listed;
     // 失敗は覚えない。次に頼まれたときに並べ直す。
-    names.catch(() => {
+    listings.catch(() => {
       if (this.listed === listed) this.listed = null;
     });
-    return names;
+    return listings;
   }
 
-  private async listAll(): Promise<string[]> {
-    const names: string[] = [];
+  private async listAll(): Promise<BotListing[]> {
+    const listings: BotListing[] = [];
     let cursor: string | undefined;
     do {
       const page = await this.bucket.list({
@@ -148,29 +178,29 @@ export class BotStore {
       });
       for (const object of page.objects) {
         const name = object.key.slice(BOT_PREFIX.length);
-        if (BOT_NAME_PATTERN.test(name) && (await this.isListable(object.key, object.etag))) {
-          names.push(name);
-        }
+        if (!BOT_NAME_PATTERN.test(name)) continue;
+        const decks = await this.headOf(object.key, object.etag);
+        if (decks !== null) listings.push({ name, decks });
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor !== undefined);
-    return names.sort();
+    return listings.sort((one, other) => (one.name < other.name ? -1 : 1));
   }
 
-  private async isListable(key: string, etag: string): Promise<boolean> {
-    const known = this.listable.get(etag);
+  private async headOf(key: string, etag: string): Promise<DeckList[] | null> {
+    const known = this.heads.get(etag);
     if (known !== undefined) return known;
     // 読めなかったファイルは、そのファイルだけを一覧から外す。1 つの失敗でほかの AI まで選べなくしない。
     try {
       const object = await this.bucket.get(key, { range: { offset: 0, length: HEAD_BYTES } });
-      if (object === null) return false;
-      const listable = namesThisBuild(new Uint8Array(await object.arrayBuffer()));
+      if (object === null) return null;
+      const decks = learnedDecks(new Uint8Array(await object.arrayBuffer()));
       // 並べたあとに置き換えられていたら、読んだのは別の中身である。覚えるのは、読んだ中身の etag にする。
-      this.listable.set(object.etag, listable);
-      return listable;
+      this.heads.set(object.etag, decks);
+      return decks;
     } catch (error) {
       console.error(`${key} の頭を読めなかった:`, error);
-      return false;
+      return null;
     }
   }
 

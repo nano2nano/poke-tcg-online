@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SavedDeck } from "./deck.js";
-import { claim, liveSeatOf, resolveDeckChoice, shareFor, type Seated } from "./join.js";
+import {
+  claim,
+  liveSeatOf,
+  resolveBotDeckChoice,
+  resolveDeckChoice,
+  shareFor,
+  type Seated,
+} from "./join.js";
 import { rememberSeat } from "./seat.js";
 
 let items: Map<string, string>;
@@ -106,5 +113,21 @@ describe("resolveDeckChoice", () => {
     expect(resolveDeckChoice("saved:消した", saved)).toBe("saved:通る");
     expect(resolveDeckChoice("saved:消した", [saved[0]!])).toBe("sample");
     expect(resolveDeckChoice(null, [])).toBe("sample");
+  });
+
+  it("AI のデッキは、選んでいなければ学習のデッキの 1 位にし、選んだ順位が無い AI でも 1 位にする", () => {
+    const saved = [deck("通る")];
+    const learned = [{ cards: ["a"] }, { cards: ["b"] }];
+    expect(resolveBotDeckChoice(null, saved, learned)).toBe("learned:0");
+    expect(resolveBotDeckChoice("learned:1", saved, learned)).toBe("learned:1");
+    expect(resolveBotDeckChoice("learned:2", saved, learned)).toBe("learned:0");
+    expect(resolveBotDeckChoice("saved:通る", saved, learned)).toBe("saved:通る");
+    expect(resolveBotDeckChoice("sample", saved, learned)).toBe("sample");
+    expect(resolveBotDeckChoice("saved:消した", saved, learned)).toBe("learned:0");
+  });
+
+  it("学習のデッキを持たない AI のデッキは、自分のデッキと同じ決め方をする", () => {
+    expect(resolveBotDeckChoice(null, [deck("通る")], [])).toBe("saved:通る");
+    expect(resolveBotDeckChoice("learned:0", [], [])).toBe("sample");
   });
 });

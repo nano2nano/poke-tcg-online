@@ -229,6 +229,10 @@ describe("AI を読んでいるあいだ", () => {
   });
 });
 
+async function names(store: BotStore): Promise<string[]> {
+  return (await store.list()).map(({ name }) => name);
+}
+
 describe("AI のファイルの保存先", () => {
   it("同じファイルは読み直さず、置き換えたファイルは読み直す", async () => {
     const store = new BotStore(storage.archive);
@@ -270,8 +274,33 @@ describe("AI のファイルの保存先", () => {
     const otherFormat = botFile().slice();
     otherFormat[5] = "2".charCodeAt(0);
     await storage.archive.put(`${BOT_PREFIX}list-other-format`, otherFormat);
-    const listed = (await store.list()).filter((name) => name.startsWith("list"));
+    await storage.archive.put(
+      `${BOT_PREFIX}list-odd-decks`,
+      botFile({ decks: [{ name: "多い", rank: 1, deck: [["a", 61]] }] }),
+    );
+    const listed = (await names(store)).filter((name) => name.startsWith("list"));
     expect(listed).toEqual(["list-a", "list-b"]);
+  });
+
+  it("一覧は、ヘッダーにある学習のデッキを、順位の高い順に 1 枚ずつのカードで添える", async () => {
+    const store = new BotStore(storage.archive);
+    const decks = [
+      { name: "二", rank: 2, deck: [["b", 60]] },
+      {
+        name: "一",
+        rank: 1,
+        deck: [
+          ["a", 2],
+          ["b", 58],
+        ],
+      },
+    ];
+    await storage.archive.put(`${BOT_PREFIX}with-decks`, botFile({ decks }));
+    const listing = (await store.list()).find(({ name }) => name === "with-decks");
+    expect(listing?.decks).toEqual([
+      { cards: ["a", "a", ...Array<string>(58).fill("b")] },
+      { cards: Array<string>(60).fill("b") },
+    ]);
   });
 
   it("頭を読めなかったファイルだけを一覧から外し、次に並べるときに読み直す", async () => {
@@ -295,13 +324,13 @@ describe("AI のファイルの保存先", () => {
     for (const failure of ["throw", "missing"] as const) {
       failing = failure;
       nowMs += 60_000;
-      const listed = await store.list();
+      const listed = await names(store);
       expect(listed).toContain("steady");
       expect(listed).not.toContain("flaky");
     }
     failing = null;
     nowMs += 60_000;
-    expect(await store.list()).toContain("flaky");
+    expect(await names(store)).toContain("flaky");
     logged.mockRestore();
   });
 
@@ -322,12 +351,12 @@ describe("AI のファイルの保存先", () => {
     });
     const store = new BotStore(swapper, () => nowMs);
     await storage.archive.put(`${BOT_PREFIX}swapped`, readable);
-    expect(await store.list()).not.toContain("swapped");
+    expect(await names(store)).not.toContain("swapped");
 
     swapping = false;
     await storage.archive.put(`${BOT_PREFIX}swapped`, readable);
     nowMs += 60_000;
-    expect(await store.list()).toContain("swapped");
+    expect(await names(store)).toContain("swapped");
   });
 
   it("一覧はしばらく R2 を読み直さず、同じファイルの頭は 1 度しか読まない", async () => {
@@ -344,12 +373,12 @@ describe("AI のファイルの保存先", () => {
     });
     const store = new BotStore(counting, () => nowMs);
     await storage.archive.put(`${BOT_PREFIX}again-a`, botFile());
-    expect(await store.list()).toContain("again-a");
+    expect(await names(store)).toContain("again-a");
 
     await storage.archive.put(`${BOT_PREFIX}again-b`, botFile({ source: { generation: 2 } }));
-    expect(await store.list()).not.toContain("again-b");
+    expect(await names(store)).not.toContain("again-b");
     nowMs = 60_000;
-    expect(await store.list()).toContain("again-b");
+    expect(await names(store)).toContain("again-b");
     expect(reads.filter((key) => key === `${BOT_PREFIX}again-a`)).toHaveLength(1);
   });
 });
