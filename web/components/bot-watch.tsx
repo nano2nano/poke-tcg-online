@@ -132,6 +132,11 @@ export function BotWatchForm() {
             AI どうしの対戦を見る
           </button>
         </div>
+        {bots.data !== undefined && !ready && (
+          <p id="watch-bots-none" className="note">
+            いま指せる AI はありません。
+          </p>
+        )}
       </section>
     </section>
   );

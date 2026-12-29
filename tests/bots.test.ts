@@ -254,18 +254,102 @@ describe("AI のファイルの保存先", () => {
     logged.mockRestore();
   });
 
-  it("一覧は名前の形に合うものだけを並べ、しばらくは R2 を読み直さない", async () => {
-    let nowMs = 0;
-    const store = new BotStore(storage.archive, () => nowMs);
-    await storage.archive.put(`${BOT_PREFIX}list-b`, "x");
-    await storage.archive.put(`${BOT_PREFIX}list-a`, "x");
-    await storage.archive.put(`${BOT_PREFIX}list/nested`, "x");
+  it("一覧は、名前の形に合い、組み込んだエンジンと方策の版を名乗るファイルだけを並べる", async () => {
+    const store = new BotStore(storage.archive);
+    await storage.archive.put(`${BOT_PREFIX}list-b`, botFile());
+    await storage.archive.put(`${BOT_PREFIX}list-a`, botFile());
+    await storage.archive.put(`${BOT_PREFIX}list/nested`, botFile());
+    await storage.archive.put(
+      `${BOT_PREFIX}list-other-engine`,
+      botFile({ engine: "0".repeat(40) }),
+    );
+    await storage.archive.put(
+      `${BOT_PREFIX}list-other-policy`,
+      botFile({ policy: "0".repeat(16) }),
+    );
+    const otherFormat = botFile().slice();
+    otherFormat[5] = "2".charCodeAt(0);
+    await storage.archive.put(`${BOT_PREFIX}list-other-format`, otherFormat);
     const listed = (await store.list()).filter((name) => name.startsWith("list"));
     expect(listed).toEqual(["list-a", "list-b"]);
+  });
 
-    await storage.archive.put(`${BOT_PREFIX}list-c`, "x");
-    expect(await store.list()).not.toContain("list-c");
+  it("頭を読めなかったファイルだけを一覧から外し、次に並べるときに読み直す", async () => {
+    let nowMs = 0;
+    let failing: "throw" | "missing" | null = "throw";
+    const flaky = new Proxy(storage.archive, {
+      get(bucket, property) {
+        if (property !== "get") return Reflect.get(bucket, property).bind(bucket);
+        return (key: string, options?: object) => {
+          if (key !== `${BOT_PREFIX}flaky` || failing === null) return bucket.get(key, options);
+          if (failing === "missing") return Promise.resolve(null);
+          return Promise.reject(new Error("R2 が答えない"));
+        };
+      },
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const store = new BotStore(flaky, () => nowMs);
+    // 判定は etag ごとに覚えるので、ほかのテストのファイルと中身を変える。
+    await storage.archive.put(`${BOT_PREFIX}flaky`, botFile({ name: "flaky" }));
+    await storage.archive.put(`${BOT_PREFIX}steady`, botFile());
+    for (const failure of ["throw", "missing"] as const) {
+      failing = failure;
+      nowMs += 60_000;
+      const listed = await store.list();
+      expect(listed).toContain("steady");
+      expect(listed).not.toContain("flaky");
+    }
+    failing = null;
+    nowMs += 60_000;
+    expect(await store.list()).toContain("flaky");
+    logged.mockRestore();
+  });
+
+  it("並べたあとに置き換えられたファイルの判定を、並べたときの中身に付けない", async () => {
+    let nowMs = 0;
+    const readable = botFile({ name: "swapped" });
+    let swapping = true;
+    const swapper = new Proxy(storage.archive, {
+      get(bucket, property) {
+        if (property !== "get") return Reflect.get(bucket, property).bind(bucket);
+        return async (key: string, options?: object) => {
+          if (key === `${BOT_PREFIX}swapped` && swapping) {
+            await bucket.put(key, botFile({ name: "swapped", engine: "0".repeat(40) }));
+          }
+          return bucket.get(key, options);
+        };
+      },
+    });
+    const store = new BotStore(swapper, () => nowMs);
+    await storage.archive.put(`${BOT_PREFIX}swapped`, readable);
+    expect(await store.list()).not.toContain("swapped");
+
+    swapping = false;
+    await storage.archive.put(`${BOT_PREFIX}swapped`, readable);
+    nowMs += 60_000;
+    expect(await store.list()).toContain("swapped");
+  });
+
+  it("一覧はしばらく R2 を読み直さず、同じファイルの頭は 1 度しか読まない", async () => {
+    let nowMs = 0;
+    const reads: string[] = [];
+    const counting = new Proxy(storage.archive, {
+      get(bucket, property) {
+        if (property !== "get") return Reflect.get(bucket, property).bind(bucket);
+        return (key: string, options?: object) => {
+          reads.push(key);
+          return bucket.get(key, options);
+        };
+      },
+    });
+    const store = new BotStore(counting, () => nowMs);
+    await storage.archive.put(`${BOT_PREFIX}again-a`, botFile());
+    expect(await store.list()).toContain("again-a");
+
+    await storage.archive.put(`${BOT_PREFIX}again-b`, botFile({ source: { generation: 2 } }));
+    expect(await store.list()).not.toContain("again-b");
     nowMs = 60_000;
-    expect(await store.list()).toContain("list-c");
+    expect(await store.list()).toContain("again-b");
+    expect(reads.filter((key) => key === `${BOT_PREFIX}again-a`)).toHaveLength(1);
   });
 });

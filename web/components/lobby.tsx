@@ -493,6 +493,11 @@ export function Lobby({
               AI と対戦する
             </button>
           </div>
+          {bots.data !== undefined && botNames.length === 0 && (
+            <p id="bot-none" className="note">
+              いま指せる AI はありません。
+            </p>
+          )}
           <p id="bot-status" className="note">
             {botStatus}
           </p>
