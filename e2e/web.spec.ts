@@ -157,6 +157,8 @@ test("AI との対戦と AI どうしの対戦には、選んだデッキのカ�
     });
   }
   const deck = { cards: expect.any(Array) };
+  // テストのサーバの R2 には AI のファイルを置いていない。
+  await page.route("**/api/bots", (route) => route.fulfill({ json: { bots: ["learned"] } }));
 
   await page.goto("/");
   await expect(page.locator("#bot-button")).toBeEnabled();

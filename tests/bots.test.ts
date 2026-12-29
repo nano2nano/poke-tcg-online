@@ -22,10 +22,13 @@ afterAll(async () => {
   await storage.close();
 });
 
-/** 見出しの長さの欄が始まる位置。その前は形式の印である。 */
+/** ヘッダーの長さの欄が始まる位置。その前は形式の印である。 */
 const HEADER_LENGTH_AT = 7;
 
-function headerOf(file: Uint8Array): { generation: number; weights: { sha256: string } } {
+function headerOf(file: Uint8Array): {
+  source: { generation: number };
+  weights: { sha256: string };
+} {
   const length = new DataView(file.buffer, file.byteOffset).getUint32(HEADER_LENGTH_AT, true);
   const start = HEADER_LENGTH_AT + 4;
   return JSON.parse(new TextDecoder().decode(file.subarray(start, start + length))) as ReturnType<
@@ -39,7 +42,7 @@ describe("AI のファイルを読む", () => {
     const header = headerOf(file);
     expect(botFromBytes("learned", file).identity).toEqual({
       name: "learned",
-      generation: header.generation,
+      generation: header.source.generation,
       weightsSha256: header.weights.sha256,
     });
   });
@@ -53,13 +56,17 @@ describe("AI のファイルを読む", () => {
     );
   });
 
-  it("重みが見出しのハッシュと合わないファイル、途中で切れたファイル、AI でないバイト列は読まない", () => {
+  it("重みがヘッダーのハッシュと合わないファイル、途中で切れたファイル、AI でないバイト列は読まない", () => {
     const file = botFile();
     const flipped = file.slice();
     flipped[flipped.length - 1] = (flipped.at(-1) as number) ^ 1;
     expect(() => botFromBytes("flipped", flipped)).toThrow("SHA-256");
     expect(() => botFromBytes("cut", file.subarray(0, file.length - 1))).toThrow("SHA-256");
     expect(() => botFromBytes("text", new TextEncoder().encode("AI ではない"))).toThrow("PKBOT1");
+  });
+
+  it("ヘッダーに世代が無いファイルは読まない。記録に残す欄が欠ける", () => {
+    expect(() => botFromBytes("no-generation", botFile({ source: {} }))).toThrow("世代");
   });
 
   // AI のファイルは学習したエンジンの commit を名乗る。組み込んだ AI が別の commit のエンジンを
@@ -225,12 +232,12 @@ describe("AI を読んでいるあいだ", () => {
 describe("AI のファイルの保存先", () => {
   it("同じファイルは読み直さず、置き換えたファイルは読み直す", async () => {
     const store = new BotStore(storage.archive);
-    await storage.archive.put(`${BOT_PREFIX}same`, botFile({ generation: 1 }));
+    await storage.archive.put(`${BOT_PREFIX}same`, botFile({ source: { generation: 1 } }));
     const first = await store.load("same");
     const again = await store.load("same");
     expect(first.ok && again.ok && first.bot === again.bot).toBe(true);
 
-    await storage.archive.put(`${BOT_PREFIX}same`, botFile({ generation: 2 }));
+    await storage.archive.put(`${BOT_PREFIX}same`, botFile({ source: { generation: 2 } }));
     const replaced = await store.load("same");
     expect(replaced.ok && replaced.bot.identity.generation).toBe(2);
   });

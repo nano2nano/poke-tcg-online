@@ -287,8 +287,8 @@ export class Lobby {
   /**
    * AI との対戦を断る理由。無ければ null。呼び手は AI を読む前に一度これを通す。
    *
-   * **AI との対戦は 1 人 1 局までにする。** 放っておかれた対戦も
-   * 時間切れになるまでメモリに残る。何局でも開けると、1 人で Durable Object のメモリを埋められる。
+   * AI との対戦は 1 人 1 局までにする。放っておかれた対戦も時間切れになるまでメモリに残るので、
+   * 何局でも開けると、1 人で Durable Object のメモリを埋められる。
    */
   refuseBot(request: BotJoinRequest, known: Account | null, botDeck: DeckList): JoinOutcome | null {
     if (known === null) return accountMissing();

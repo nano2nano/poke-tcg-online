@@ -62,8 +62,8 @@ runs:
         test -f engine-rust/Cargo.toml \
           || { echo "::error::engine-rust/ が空のまま。submodule の取得に失敗している"; exit 1; }
 
-    # deploy key は 1 つのリポジトリにしか登録できないので、AI は別の鍵で取る。ssh-agent に載せた
-    # エンジンの鍵が先に通ると GitHub はそちらで認証を終えて断るので、この 1 回は鍵をファイルで指す。
+    # deploy key は 1 つのリポジトリにしか登録できないので、AI は別の鍵で取る。ssh-agent には
+    # エンジンの鍵が載っているので、この 1 回は使う鍵をファイルで指し、ssh-agent の鍵を使わせない。
     - name: AI（submodule）を取る
       shell: bash
       env:

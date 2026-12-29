@@ -46,14 +46,14 @@ export function scriptedBot(
   };
 }
 
-/** AI の学習のリポジトリにある重み。AI のファイルは、これに見出しを付けて作る。 */
+/** AI の学習のリポジトリにある重み。AI のファイルは、これにヘッダーを付けて作る。 */
 const WEIGHTS_PATH = fileURLToPath(
   new URL("../agent/docs/experiments/data/nonstop/start/g160.weights", import.meta.url),
 );
 
 /**
- * 学習した重みから作った AI のファイル（形式 `PKBOT1`）。`header` で見出しの欄を上書きできる。
- * 見出しのエンジンと方策の版は、組み込んだものに合わせる。
+ * 学習した重みから作った AI のファイル（形式 `PKBOT1`）。`header` でヘッダーの欄を上書きできる。
+ * ヘッダーのエンジンと方策の版は、組み込んだものに合わせる。
  */
 export function botFile(header: Record<string, unknown> = {}): Uint8Array {
   const weights = readFileSync(WEIGHTS_PATH);
@@ -61,7 +61,7 @@ export function botFile(header: Record<string, unknown> = {}): Uint8Array {
     JSON.stringify({
       name: "test",
       ...botBuild(),
-      generation: 160,
+      source: { generation: 160 },
       weights: { sha256: createHash("sha256").update(weights).digest("hex") },
       temperature: 1,
       repeat: "forbid",

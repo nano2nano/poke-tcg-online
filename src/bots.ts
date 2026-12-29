@@ -43,10 +43,13 @@ export function botFromBytes(
   uniform: () => number = cryptoUniform,
 ): Bot {
   const policy = new Policy(bytes);
+  // 世代は方策の計算に要らないので、読み込みは見ない。記録に残す欄が欠けたまま指させないよう、ここで見る。
+  const generation: unknown = policy.header.source?.generation;
+  if (typeof generation !== "number") throw new Error("AI のファイルのヘッダーに世代が無い");
   return {
     identity: {
       name,
-      generation: policy.header.generation,
+      generation,
       weightsSha256: policy.header.weights.sha256,
     },
     sit: (game, seat) => game.seatBot(seat, policy),

@@ -70,7 +70,7 @@ export function engineFingerprint(): EngineFingerprint {
 export interface SeedCommitment {
   nonce: string;
   /**
-   * 16 進 32 桁。エンジンの `RngSeed` はこの形で 128 ビットをそのまま受ける。
+   * 16 進 64 桁。エンジンは 32 バイトの seed をこの形で受ける。
    *
    * **数値では渡さない。** 数値の種は Float64 のビットとして効くので、整数で配れる幅が
    * 2^53 で頭打ちになる。総当たりが現実的になるからではなく（2^53 は 9 節の実測でも

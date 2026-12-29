@@ -14,8 +14,8 @@ import { botFile, legalDecks } from "./helpers.js";
 import { startWorker, type TestWorker } from "./worker.js";
 
 let worker: TestWorker;
-/** 置いた AI のファイルの見出し。 */
-let bot: { generation: number; weights: { sha256: string } };
+/** 置いた AI のファイルのヘッダー。 */
+let bot: { source: { generation: number }; weights: { sha256: string } };
 
 beforeAll(async () => {
   worker = await startWorker({ ACCOUNT_BURST: "0", BOT_DELAY_MS: "0", WATCH_DELAY_MS: "0" });
@@ -115,7 +115,7 @@ describe("AI と対戦する", () => {
     const record = await recordOf(account.playerId);
     expect(record?.seats[1].bot).toEqual({
       name: "learned",
-      generation: bot.generation,
+      generation: bot.source.generation,
       weightsSha256: bot.weights.sha256,
     });
     expect(record?.moves.some((move) => move.source === "bot")).toBe(true);

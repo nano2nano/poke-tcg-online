@@ -413,9 +413,10 @@ export function catalog(): Catalog {
   return cachedCatalog;
 }
 
-/** AI のファイルの見出しのうち、サーバが読むもの。 */
+/** AI のファイルのヘッダーのうち、サーバが読むもの。 */
 export interface PolicyHeader {
-  generation: number;
+  /** どの学習のどの時点から書き出したか。`generation` は重みの世代。 */
+  source?: { generation?: number };
   weights: { sha256: string };
 }
 
