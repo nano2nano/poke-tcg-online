@@ -62,8 +62,18 @@ const test = base.extend<{ pageErrors: string[] }>({
   },
 });
 
+/** ページごとの、届いた局面（`sync` と `delta`）の数。 */
+const received = new WeakMap<Page, number>();
+
 function watch(page: Page, errors: string[]): Page {
   page.on("pageerror", (error) => errors.push(error.message));
+  received.set(page, 0);
+  page.on("websocket", (socket) => {
+    socket.on("framereceived", ({ payload }) => {
+      const { t } = JSON.parse(String(payload)) as { t?: string };
+      if (t === "sync" || t === "delta") received.set(page, (received.get(page) ?? 0) + 1);
+    });
+  });
   return page;
 }
 
@@ -367,18 +377,13 @@ function lastSeen(page: Page): () => Seen | null {
 
 /**
  * 1 手指し、その局面が届くまで待つ。待たずに続けると、古い局面を見て次の手を選ぶ。
- * ポケモンを置く手の結果は指した座席にしか届かないので、どちらの画面が進んでもよい。
+ * ポケモンを置く手の結果は指した座席にしか届かず、版番号も進めないので、どちらかに局面が届いたかで見る。
  */
 async function advance(a: Page, b: Page): Promise<void> {
-  const versions = async () =>
-    (
-      await Promise.all(
-        [a, b].map((page) => page.locator("#table").getAttribute("data-state-version")),
-      )
-    ).join();
-  const before = await versions();
+  const arrived = () => (received.get(a) ?? 0) + (received.get(b) ?? 0);
+  const before = arrived();
   expect(await playEither(a, b)).toBe(true);
-  await expect.poll(versions).not.toBe(before);
+  await expect.poll(arrived).toBeGreaterThan(before);
 }
 
 /** 対戦の準備を済ませる。 */
@@ -419,9 +424,9 @@ test("対戦準備は、番を待たずに両座席がポケモンを置け、�
   }
 
   while (seenB()?.asked === "place") {
-    const before = seenB()?.stateVersion ?? -1;
+    const before = received.get(b) ?? 0;
     expect(await playOne(b)).toBe(true);
-    await expect.poll(() => seenB()?.stateVersion ?? -1).toBeGreaterThan(before);
+    await expect.poll(() => received.get(b) ?? 0).toBeGreaterThan(before);
   }
   await expect(b.locator('#self [data-zone="active"] .card[data-def-id]')).toHaveCount(1);
   await expect(b.locator("#moves button")).toHaveCount(0);

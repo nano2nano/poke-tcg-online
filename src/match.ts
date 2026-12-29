@@ -112,12 +112,12 @@ export interface Match {
    * 手ごとのイベントだけでは届かない座席がある。
    */
   mulligans: MulliganReveal[];
-  /** 1 手の適用ごとに 1 増える（2.2 節）。 */
+  /** 座席と観戦者に届く手の適用ごとに 1 増える（2.2 節）。見せない配置の手（`lastMoveHidden`）では増えない。 */
   version: number;
   moves: LoggedMove[];
   /**
    * 最後の手が、相手にも観戦者にも見せない配置の手か（2.4 節）。配る層は、その手の結果を指した座席にだけ届ける。
-   * 届けると、相手が何枚置いたかと置き終えたかが、届いた数から読める。
+   * 届けたり版番号を進めたりすると、相手が何枚置いたかと置き終えたかが、その数から読める。
    */
   lastMoveHidden: boolean;
   /** 座席ごとの、今の手を考え始めた時刻。対戦準備では両座席が同時に考える。 */
@@ -196,11 +196,8 @@ export function submitMove(
   const holding = deciders(match);
   if (holding.length === 0) return { ok: false, reason: "match-over" };
   if (!holding.includes(seat)) return { ok: false, reason: "not-your-turn" };
+  if (stateVersion !== match.version) return { ok: false, reason: "stale-version" };
   const legal = match.game.legalMoves(seat);
-  // ポケモンを置くあいだ、相手の手は自分の画面に届かない（`lastMoveHidden`）。版番号が食い違うのは画面が古いからではない。
-  if (stateVersion !== match.version && !legal.some(isPlacement)) {
-    return { ok: false, reason: "stale-version" };
-  }
   const wanted = canonical(move);
   const chosen = legal.findIndex((candidate) => canonical(candidate) === wanted);
   if (chosen < 0) return { ok: false, reason: "illegal-move" };
@@ -219,7 +216,6 @@ export function submitMove(
     finish(match, { kind: "normal", winner: null }, nowMs);
     return { ok: true };
   }
-  match.version += 1;
   match.moves.push({
     seat,
     move: legal[chosen] as Move,
@@ -237,9 +233,12 @@ export function submitMove(
   for (const next of after) {
     if (next === seat || !before.has(next)) match.thinkingSinceMs[next] = nowMs;
   }
+  // AI どうしの対戦は、観戦者が両座席を見ているので隠さない。
   match.lastMoveHidden =
+    !botsOnly(match) &&
     isPlacement(legal[chosen] as Move) &&
     after.some((each) => match.game.legalMoves(each).some(isPlacement));
+  if (!match.lastMoveHidden) match.version += 1;
   for (const event of events) {
     if (event.type === "mulligan") match.thinkingSinceMs[event.player] = nowMs;
   }

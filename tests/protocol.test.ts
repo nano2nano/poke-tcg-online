@@ -177,17 +177,19 @@ describe("対戦準備", () => {
     for (let attempt = 0; attempt < 30 && revealed.length === 0; attempt += 1) {
       const seats = await open(await seatTokens(`ひきなおし-${attempt}`));
       for (const seat of seats) seat.socket.send(JSON.stringify({ t: "hello" }));
-      let latest = await Promise.all(seats.map((seat) => seat.next()));
+      const latest = await Promise.all(seats.map((seat) => seat.next()));
       while (latest[0]!.view.setup) {
         const mover = latest.findIndex((message) => message.legalMoves !== null);
-        const move = latest[mover]!.legalMoves[0];
-        // 引き直しは宣言のあいだに済む。ポケモンを置く手の結果は、指した座席にしか届かない。
-        if (move.type !== "declare") break;
-        seats[mover]!.socket.send(
-          JSON.stringify({ t: "move", stateVersion: latest[mover]!.stateVersion, move }),
-        );
-        latest = await Promise.all(seats.map((seat) => seat.next()));
-        for (const delta of latest) expect(delta.t).toBe("delta");
+        const known = latest[mover]!.stateVersion;
+        const legal = latest[mover]!.legalMoves as { type: string }[];
+        const move = legal.find((each) => each.type === "setupDone") ?? legal[0];
+        seats[mover]!.socket.send(JSON.stringify({ t: "move", stateVersion: known, move }));
+        latest[mover] = await seats[mover]!.next();
+        expect(latest[mover].t).toBe("delta");
+        // 相手に見せない配置の手は版番号を進めず、相手には何も届かない（2.4 節）。
+        if (latest[mover].stateVersion === known) continue;
+        latest[1 - mover] = await seats[1 - mover]!.next();
+        expect(latest[1 - mover]!.t).toBe("delta");
         if (latest[0]!.view.setup) {
           expect(latest[0]!.mulligans).toEqual(latest[1]!.mulligans);
           revealed = latest[0]!.mulligans;

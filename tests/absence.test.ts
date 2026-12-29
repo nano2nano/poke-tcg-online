@@ -8,7 +8,7 @@ import { randomBot } from "../src/bots.js";
 import type { Player } from "../src/engine.js";
 import { commitSeed } from "../src/fingerprint.js";
 import { ABSENCE_LIMIT_MS, IDLE_LIMIT_MS, MatchHub, type SeatSocket } from "../src/hub.js";
-import { createMatch, opponent, submitMove, type Match } from "../src/match.js";
+import { createMatch, deciders, opponent, submitMove, type Match } from "../src/match.js";
 import { MatchRegistry } from "../src/registry.js";
 import { legalDecks, newMatch, nextToMove, toMove } from "./helpers.js";
 
@@ -134,5 +134,27 @@ describe("放置された対戦", () => {
     const { sweepAt } = arena(match);
     sweepAt(IDLE_LIMIT_MS - 1);
     expect(match.result).toBeNull();
+  });
+
+  it("2 人が同時に置くあいだに 2 人とも離れたら、先に離れた座席の負けで終える", () => {
+    let match = newMatch("absence-both-0");
+    for (let attempt = 1; deciders(match).length < 2; attempt++) {
+      const next = nextToMove(match);
+      if (next === null || next.legal[0]?.type !== "declare") {
+        match = newMatch(`absence-both-${attempt}`);
+        continue;
+      }
+      submitMove(match, next.seat, match.version, next.legal[0], 0);
+    }
+    const { hub, clock, sockets, attach, sweepAt } = arena(match);
+    attach(0);
+    attach(1);
+    clock.now = 1_000;
+    hub.detach(sockets[1]);
+    clock.now = 2_000;
+    hub.detach(sockets[0]);
+
+    sweepAt(2_000 + ABSENCE_LIMIT_MS);
+    expect(match.result).toEqual({ kind: "timeout", winner: 0, timedOut: 1 });
   });
 });

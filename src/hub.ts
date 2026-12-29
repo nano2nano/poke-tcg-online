@@ -566,8 +566,12 @@ export class MatchHub {
     }
     for (const match of registry.live()) {
       try {
-        const seat = deciders(match).find((each) => this.abandoned(match, each));
-        if (seat !== undefined && abandon(match, seat, this.now())) this.endMatch(match);
+        // 対戦準備では 2 人とも手を持つ。2 人とも放置していたら、先に放置したほうの負けにする。
+        const [first] = deciders(match)
+          .map((seat) => ({ seat, sinceMs: this.abandonedSince(match, seat) }))
+          .filter((each) => each.sinceMs !== null)
+          .sort((a, b) => (a.sinceMs as number) - (b.sinceMs as number));
+        if (first !== undefined && abandon(match, first.seat, this.now())) this.endMatch(match);
       } catch (error) {
         console.error(`対戦を終われなかった（${match.matchId}）:`, error);
       }
@@ -575,25 +579,25 @@ export class MatchHub {
   }
 
   /**
-   * 手を持つ座席が対戦を放置しているか（3.4 節）。
+   * 手を持つ座席が対戦を放置しているなら、放置を数え始めた時刻（3.4 節）。していなければ null。
    *
    * 離れていた長さは、手を持った時刻より前を数えない。数えると、相手の番のあいだに離れていた座席は、
    * 相手が長く考えたあとで番が来たとたんに負ける。AI の座席は接続を持たないが、離れてもいない。
    */
-  private abandoned(match: Match, seat: Player): boolean {
+  private abandonedSince(match: Match, seat: Player): number | null {
     const sinceMs = match.thinkingSinceMs[seat];
-    if (this.now() - sinceMs >= IDLE_LIMIT_MS) return true;
+    if (this.now() - sinceMs >= IDLE_LIMIT_MS) return sinceMs;
     if (match.bots[seat] !== null || this.sockets.get(match.matchId)?.has(seat) === true) {
-      return false;
+      return null;
     }
-    const leftAtMs = this.leftAtMs.get(match.matchId)?.get(seat) ?? sinceMs;
-    return this.now() - Math.max(leftAtMs, sinceMs) >= ABSENCE_LIMIT_MS;
+    const leftAtMs = Math.max(this.leftAtMs.get(match.matchId)?.get(seat) ?? sinceMs, sinceMs);
+    return this.now() - leftAtMs >= ABSENCE_LIMIT_MS ? leftAtMs : null;
   }
 
   /**
    * 最後の手の結果を配る。AI が指した手そのものは、観戦者に AI どうしの対戦でだけ見せる（7.4 節）。
    *
-   * 見せない配置の手（`lastMoveHidden`）は、指した座席にだけ届ける。AI どうしの対戦は、観戦者が両座席を見ているので届ける。
+   * 見せない配置の手（`lastMoveHidden`）は、指した座席にだけ届ける。
    */
   private broadcastDelta(match: Match, byBot = false): void {
     const last = match.moves.at(-1);
@@ -609,7 +613,7 @@ export class MatchHub {
     // 届けていない局面を、人の画面が見せ終えることは無い。
     this.driveBot(match, hidden && byBot);
     const watching = this.spectators.get(match.matchId);
-    if (watching === undefined || (hidden && !botsOnly(match))) return;
+    if (watching === undefined || hidden) return;
     // 観戦者はみな同じ値を受けるので、組み立ても JSON にするのも 1 度で足りる。
     const moved = byBot ? { seat: last.seat, move: last.move } : null;
     const delta = serialize(this.spectatorDeltaFor(match, moved));

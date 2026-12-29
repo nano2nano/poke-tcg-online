@@ -167,7 +167,7 @@ describe("対戦準備", () => {
     throw new Error(`2 人が同時に出す対戦が見つからない: ${prefix}`);
   }
 
-  it("2 人が同時に出すあいだは、どちらの座席の手も受け、相手の手で自分の版が古くなっても弾かない", () => {
+  it("2 人が同時に出すあいだは、どちらの座席の手も受け、相手の手は版番号を進めない", () => {
     const match = placing("setup-both");
     const known = match.version;
     const first = (legalMovesFor(match, 1) as Move[])[0] as Move;
@@ -214,7 +214,7 @@ describe("対戦準備", () => {
     expect(alone).toBeGreaterThan(0);
   });
 
-  it("置き終えた相手を待たせている座席の手も、版が古くても弾かない", () => {
+  it("相手が置き終えるまでの手は、待たされている座席が知っている版番号を進めない", () => {
     const match = placing("setup-wait");
     const known = match.version;
     while (deciders(match).includes(1)) {
