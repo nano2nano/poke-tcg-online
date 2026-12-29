@@ -24,8 +24,7 @@ export function BotWatchForm() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const bots = useQuery(botListQuery);
-  const botList = bots.data?.bots ?? [];
-  const botNames = botList.map((listing) => listing.name);
+  const botNames = bots.data?.bots ?? [];
   const savedDecks = useSavedDecks().decks.data ?? [];
   const [picked, setPicked] = useState<[Pick, Pick]>([{}, {}]);
   const [status, setStatus] = useState("");
@@ -33,7 +32,7 @@ export function BotWatchForm() {
 
   const chosen = ([0, 1] as const).map((seat) => {
     const bot = picked[seat].bot ?? botNames[0] ?? "";
-    const learned = botList.find((listing) => listing.name === bot)?.decks ?? [];
+    const learned = bots.data?.decks[bot] ?? [];
     const deck = resolveBotDeckChoice(picked[seat].deck ?? null, savedDecks, learned);
     return {
       bot,

@@ -161,12 +161,7 @@ test("AI との対戦と AI どうしの対戦には、選んだデッキのカ�
   // テストのサーバの R2 には AI のファイルを置いていない。
   await page.route("**/api/bots", (route) =>
     route.fulfill({
-      json: {
-        bots: [
-          { name: "learned", decks: learned },
-          { name: "plain", decks: [] },
-        ],
-      },
+      json: { bots: ["learned", "plain"], decks: { learned, plain: [] } },
     }),
   );
 
@@ -198,7 +193,7 @@ test("AI との対戦と AI どうしの対戦には、選んだデッキのカ�
 });
 
 test("選べる AI が 1 つも無ければ、そう出す", async ({ page }) => {
-  await page.route("**/api/bots", (route) => route.fulfill({ json: { bots: [] } }));
+  await page.route("**/api/bots", (route) => route.fulfill({ json: { bots: [], decks: {} } }));
   await page.goto("/");
   await expect(page.locator("#bot-none")).toBeVisible();
   await expect(page.locator("#bot-button")).toBeDisabled();

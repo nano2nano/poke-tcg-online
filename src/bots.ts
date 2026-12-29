@@ -8,7 +8,7 @@
 
 import type { R2Bucket } from "@cloudflare/workers-types/index.ts";
 import { z } from "zod";
-import { DECK_SIZE, deckFromEntries, type DeckList } from "./deck.js";
+import { DECK_SIZE, deckFromEntries, validateDeck, type DeckList } from "./deck.js";
 import { botBuild, Policy, type Game, type Player } from "./engine.js";
 
 /** AI のファイルの保存先。対局ログ（`matches/`）と同じバケットの別の接頭辞である。 */
@@ -79,39 +79,41 @@ export interface BotListing {
   decks: DeckList[];
 }
 
-const headerSchema = z.object({
-  engine: z.string(),
-  policy: z.string(),
-  decks: z
-    .array(
-      z.object({
-        rank: z.number(),
-        deck: z.array(z.tuple([z.string(), z.number().int().min(1).max(DECK_SIZE)])).max(DECK_SIZE),
-      }),
-    )
-    .max(LEARNED_DECK_LIMIT),
+const learnedDeckSchema = z.object({
+  rank: z.number(),
+  deck: z.array(z.tuple([z.string(), z.number().int().min(1).max(DECK_SIZE)])).max(DECK_SIZE),
 });
 
 /**
- * ファイルの頭 `head` のヘッダーにある、学習のデッキ。組み込んだエンジンと方策の版を名乗らないファイルと、
- * ヘッダーを読めないファイルは null で、一覧に出さない。
+ * ファイルの頭 `head` のヘッダーにある、学習のデッキ。組み込んだエンジンと方策の版を名乗らないファイルは null で、
+ * 一覧に出さない。
+ *
+ * デッキの検査を通らないデッキは外す。画面は 1 位のデッキを選んだ状態で出すので、残すと、何も選ばずに始めた人が断られる。
+ * デッキが 1 つも残らなくても、AI は一覧に出す。方策を読めるかどうかは、デッキで決まらない。
  */
 export function learnedDecks(head: Uint8Array): DeckList[] | null {
   if (MAGIC.some((byte, at) => head[at] !== byte)) return null;
+  let header: { engine?: unknown; policy?: unknown; decks?: unknown };
   try {
     // 頭に収まらないヘッダーと、JSON でないヘッダーは、ここで投げる。
     const length = new DataView(head.buffer, head.byteOffset).getUint32(MAGIC.length, true);
     const start = MAGIC.length + 4;
     const text = new TextDecoder().decode(head.subarray(start, start + length));
-    const header = headerSchema.parse(JSON.parse(text));
-    const build = botBuild();
-    if (header.engine !== build.engine || header.policy !== build.policy) return null;
-    return header.decks
-      .sort((one, other) => one.rank - other.rank)
-      .map(({ deck }) => deckFromEntries(deck.map(([defId, count]) => ({ defId, count }))));
+    header = JSON.parse(text) as typeof header;
   } catch {
     return null;
   }
+  const build = botBuild();
+  if (header.engine !== build.engine || header.policy !== build.policy) return null;
+  return z
+    .array(z.unknown())
+    .catch([])
+    .parse(header.decks)
+    .flatMap((row) => learnedDeckSchema.safeParse(row).data ?? [])
+    .sort((one, other) => one.rank - other.rank)
+    .map(({ deck }) => deckFromEntries(deck.map(([defId, count]) => ({ defId, count }))))
+    .filter((deck) => validateDeck(deck).length === 0)
+    .slice(0, LEARNED_DECK_LIMIT);
 }
 
 export type BotLoad = { ok: true; bot: Bot } | { ok: false; error: string };

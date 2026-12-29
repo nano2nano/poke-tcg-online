@@ -76,11 +76,10 @@ export function Lobby({
   const ensureAccount = () => queryClient.fetchQuery(accountOptions);
 
   const bots = useQuery(botListQuery);
-  const botList = bots.data?.bots ?? [];
-  const botNames = botList.map((listing) => listing.name);
+  const botNames = bots.data?.bots ?? [];
   const [bot, setBot] = useState<string | null>(null);
   const chosenBot = bot ?? botNames[0] ?? "";
-  const learnedDecks = botList.find((listing) => listing.name === chosenBot)?.decks ?? [];
+  const learnedDecks = bots.data?.decks[chosenBot] ?? [];
 
   const saved = useSavedDecks();
   const savedDecks = saved.decks.data ?? [];

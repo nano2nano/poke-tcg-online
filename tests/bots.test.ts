@@ -274,33 +274,34 @@ describe("AI のファイルの保存先", () => {
     const otherFormat = botFile().slice();
     otherFormat[5] = "2".charCodeAt(0);
     await storage.archive.put(`${BOT_PREFIX}list-other-format`, otherFormat);
-    await storage.archive.put(
-      `${BOT_PREFIX}list-odd-decks`,
-      botFile({ decks: [{ name: "多い", rank: 1, deck: [["a", 61]] }] }),
-    );
     const listed = (await names(store)).filter((name) => name.startsWith("list"));
     expect(listed).toEqual(["list-a", "list-b"]);
   });
 
-  it("一覧は、ヘッダーにある学習のデッキを、順位の高い順に 1 枚ずつのカードで添える", async () => {
+  it("一覧は、ヘッダーにある学習のデッキのうち検査を通るものを、順位の高い順に添える", async () => {
     const store = new BotStore(storage.archive);
+    const counts = new Map<string, number>();
+    for (const defId of legalDecks()[0].cards) counts.set(defId, (counts.get(defId) ?? 0) + 1);
+    const counted = [...counts];
+    const reversed = [...counted].reverse();
+    const cardsOf = (rows: [string, number][]) => ({
+      cards: rows.flatMap(([defId, count]) => Array<string>(count).fill(defId)),
+    });
     const decks = [
-      { name: "二", rank: 2, deck: [["b", 60]] },
-      {
-        name: "一",
-        rank: 1,
-        deck: [
-          ["a", 2],
-          ["b", 58],
-        ],
-      },
+      { name: "二", rank: 2, deck: reversed },
+      { name: "枚数が合わない", rank: 0, deck: counted.slice(1) },
+      { name: "形が違う", rank: 0, deck: "無い" },
+      { name: "一", rank: 1, deck: counted },
     ];
     await storage.archive.put(`${BOT_PREFIX}with-decks`, botFile({ decks }));
-    const listing = (await store.list()).find(({ name }) => name === "with-decks");
-    expect(listing?.decks).toEqual([
-      { cards: ["a", "a", ...Array<string>(58).fill("b")] },
-      { cards: Array<string>(60).fill("b") },
+    // デッキを読めなくても、方策は読める。AI は一覧に出す。
+    await storage.archive.put(`${BOT_PREFIX}odd-decks`, botFile({ decks: "無い" }));
+    const listings = await store.list();
+    expect(listings.find(({ name }) => name === "with-decks")?.decks).toEqual([
+      cardsOf(counted),
+      cardsOf(reversed),
     ]);
+    expect(listings.find(({ name }) => name === "odd-decks")?.decks).toEqual([]);
   });
 
   it("頭を読めなかったファイルだけを一覧から外し、次に並べるときに読み直す", async () => {

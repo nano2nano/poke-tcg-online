@@ -3,7 +3,6 @@
  */
 
 import type { DeckList } from "../../src/deck.js";
-import type { BotListing } from "../../src/bots.js";
 import type { ClaimOutcome, JoinOutcome, Seated } from "../../src/lobby.js";
 import { queryOptions } from "@tanstack/react-query";
 import { getJson, postJson } from "./api.js";
@@ -57,7 +56,7 @@ export function resolveDeckChoice(
 export type BotDeckChoice = DeckChoice | `learned:${number}`;
 
 /**
- * AI に握らせるデッキ。選んでいなければ、その AI が学習で握っていたデッキの 1 位にする。方策はそのデッキで育っている。
+ * AI に握らせるデッキ。選んでいなければ、その AI が学習で握っていたデッキの 1 位にする。
  * AI を替えて、選んだ順位のデッキが無くなったときも同じである。学習のデッキを持たない AI には、自分のデッキと同じ決め方をする。
  */
 export function resolveBotDeckChoice(
@@ -77,7 +76,6 @@ function learnedRank(choice: BotDeckChoice | null): number | null {
   return found === null ? null : Number(found[1]);
 }
 
-/** AI に握らせるデッキとして送るもの。 */
 export async function botDeckRequest(
   choice: BotDeckChoice,
   saved: readonly SavedDeck[],
@@ -151,10 +149,13 @@ export function liveSeatOf(outcome: JoinOutcome): Seated | null {
   return outcome.seat ?? null;
 }
 
-/** AI の一覧。AI と対戦する欄と、AI どうしの対戦を立てる欄が同じ答えを使う。 */
+/**
+ * AI の一覧。AI と対戦する欄と、AI どうしの対戦を立てる欄が同じ答えを使う。
+ * `decks` は、AI の名前から、その AI が学習で握っていたデッキ（順位の高い順）を引く。
+ */
 export const botListQuery = queryOptions({
   queryKey: ["bots"],
-  queryFn: () => getJson<{ bots: BotListing[] }>("/api/bots"),
+  queryFn: () => getJson<{ bots: string[]; decks: Record<string, DeckList[]> }>("/api/bots"),
   staleTime: Infinity,
 });
 

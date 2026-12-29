@@ -424,7 +424,11 @@ async function route(request: Request, origin: string, context: RouteContext): P
     return json(outcome.ok ? 200 : 400, outcome);
   }
   if (request.method === "GET" && url.pathname === "/api/bots") {
-    return json(200, { bots: bots === null ? [] : await bots.list() });
+    const listings = bots === null ? [] : await bots.list();
+    return json(200, {
+      bots: listings.map(({ name }) => name),
+      decks: Object.fromEntries(listings.map(({ name, decks }) => [name, decks])),
+    });
   }
   if (request.method === "POST" && url.pathname === "/api/join-bot") {
     const body = parseBody(joinBotRequestSchema, await readBody(request));
