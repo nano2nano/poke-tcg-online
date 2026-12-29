@@ -7,7 +7,7 @@
  */
 
 import type { R2Bucket } from "@cloudflare/workers-types/index.ts";
-import { Policy, type Game, type Player } from "./engine.js";
+import { botBuild, Policy, type Game, type Player } from "./engine.js";
 
 /** AI のファイルの保存先。対局ログ（`matches/`）と同じバケットの別の接頭辞である。 */
 export const BOT_PREFIX = "bots/";
@@ -62,6 +62,28 @@ function cryptoUniform(): number {
   return (crypto.getRandomValues(new Uint32Array(1))[0] as number) / 2 ** 32;
 }
 
+/** AI のファイルの先頭にある形式の印。そのあとに、ヘッダーの長さ（4 バイト）とヘッダーの JSON が続く。 */
+const MAGIC = new TextEncoder().encode("PKBOT1\n");
+
+/** 一覧のために読むファイルの頭の長さ。ヘッダーがここに収まらないファイルは、一覧に出さない。 */
+const HEAD_BYTES = 65_536;
+
+/** ファイルの頭 `head` が、組み込んだエンジンと方策の版を名乗るか。読めないファイルを一覧から外すのに使う。 */
+export function namesThisBuild(head: Uint8Array): boolean {
+  if (MAGIC.some((byte, at) => head[at] !== byte)) return false;
+  try {
+    // 頭に収まらないヘッダーと、JSON でないヘッダーは、ここで投げる。
+    const length = new DataView(head.buffer, head.byteOffset).getUint32(MAGIC.length, true);
+    const start = MAGIC.length + 4;
+    const text = new TextDecoder().decode(head.subarray(start, start + length));
+    const header = JSON.parse(text) as { engine?: unknown; policy?: unknown };
+    const build = botBuild();
+    return header.engine === build.engine && header.policy === build.policy;
+  } catch {
+    return false;
+  }
+}
+
 export type BotLoad = { ok: true; bot: Bot } | { ok: false; error: string };
 
 /**
@@ -83,6 +105,8 @@ export class BotStore {
   /** キャッシュ。名前 → 読んだときの etag と AI。置き換えられたファイルは etag で見分けて読み直す。 */
   private readonly loaded = new Map<string, { etag: string; bot: Bot }>();
   private listed: { atMs: number; names: Promise<string[]> } | null = null;
+  /** etag → そのファイルを一覧に出すか。同じファイルの頭を、一覧のたびに読み直さない。 */
+  private readonly listable = new Map<string, boolean>();
   /**
    * 読み込みを 1 つずつ並べる。読んでいるあいだはファイルのバイト列を抱える。
    * 並べれば、同時にいくつ頼まれても抱えるのは 1 つで（上限で諦めた読み込みが残っていなければ）、
@@ -95,7 +119,12 @@ export class BotStore {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
-  /** 置いてある AI の名前。並べている途中の一覧も覚える。空のときに同時に頼まれても、R2 を並べるのは 1 回である。 */
+  /**
+   * 選べる AI の名前。組み込んだエンジンと方策の版を名乗らないファイルは出さない。エンジンか AI を上げる前後には
+   * 両方の版のファイルが置かれるので、出すと、選んでも断られる名前が並ぶ。
+   *
+   * 並べている途中の一覧も覚える。空のときに同時に頼まれても、R2 を並べるのは 1 回である。
+   */
   list(): Promise<string[]> {
     const nowMs = this.now();
     if (this.listed !== null && nowMs - this.listed.atMs < LIST_TTL_MS) return this.listed.names;
@@ -119,11 +148,22 @@ export class BotStore {
       });
       for (const object of page.objects) {
         const name = object.key.slice(BOT_PREFIX.length);
-        if (BOT_NAME_PATTERN.test(name)) names.push(name);
+        if (BOT_NAME_PATTERN.test(name) && (await this.isListable(object.key, object.etag))) {
+          names.push(name);
+        }
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor !== undefined);
     return names.sort();
+  }
+
+  private async isListable(key: string, etag: string): Promise<boolean> {
+    const known = this.listable.get(etag);
+    if (known !== undefined) return known;
+    const object = await this.bucket.get(key, { range: { offset: 0, length: HEAD_BYTES } });
+    const listable = object !== null && namesThisBuild(new Uint8Array(await object.arrayBuffer()));
+    this.listable.set(etag, listable);
+    return listable;
   }
 
   load(name: string): Promise<BotLoad> {

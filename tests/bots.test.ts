@@ -254,18 +254,46 @@ describe("AI のファイルの保存先", () => {
     logged.mockRestore();
   });
 
-  it("一覧は名前の形に合うものだけを並べ、しばらくは R2 を読み直さない", async () => {
-    let nowMs = 0;
-    const store = new BotStore(storage.archive, () => nowMs);
-    await storage.archive.put(`${BOT_PREFIX}list-b`, "x");
-    await storage.archive.put(`${BOT_PREFIX}list-a`, "x");
-    await storage.archive.put(`${BOT_PREFIX}list/nested`, "x");
+  it("一覧は、名前の形に合い、組み込んだエンジンと方策の版を名乗るファイルだけを並べる", async () => {
+    const store = new BotStore(storage.archive);
+    await storage.archive.put(`${BOT_PREFIX}list-b`, botFile());
+    await storage.archive.put(`${BOT_PREFIX}list-a`, botFile());
+    await storage.archive.put(`${BOT_PREFIX}list/nested`, botFile());
+    await storage.archive.put(
+      `${BOT_PREFIX}list-other-engine`,
+      botFile({ engine: "0".repeat(40) }),
+    );
+    await storage.archive.put(
+      `${BOT_PREFIX}list-other-policy`,
+      botFile({ policy: "0".repeat(16) }),
+    );
+    const otherFormat = botFile().slice();
+    otherFormat[5] = "2".charCodeAt(0);
+    await storage.archive.put(`${BOT_PREFIX}list-other-format`, otherFormat);
     const listed = (await store.list()).filter((name) => name.startsWith("list"));
     expect(listed).toEqual(["list-a", "list-b"]);
+  });
 
-    await storage.archive.put(`${BOT_PREFIX}list-c`, "x");
-    expect(await store.list()).not.toContain("list-c");
+  it("一覧はしばらく R2 を読み直さず、同じファイルの頭は 1 度しか読まない", async () => {
+    let nowMs = 0;
+    const reads: string[] = [];
+    const counting = new Proxy(storage.archive, {
+      get(bucket, property) {
+        if (property !== "get") return Reflect.get(bucket, property).bind(bucket);
+        return (key: string, options?: object) => {
+          reads.push(key);
+          return bucket.get(key, options);
+        };
+      },
+    });
+    const store = new BotStore(counting, () => nowMs);
+    await storage.archive.put(`${BOT_PREFIX}again-a`, botFile());
+    expect(await store.list()).toContain("again-a");
+
+    await storage.archive.put(`${BOT_PREFIX}again-b`, botFile({ source: { generation: 2 } }));
+    expect(await store.list()).not.toContain("again-b");
     nowMs = 60_000;
-    expect(await store.list()).toContain("list-c");
+    expect(await store.list()).toContain("again-b");
+    expect(reads.filter((key) => key === `${BOT_PREFIX}again-a`)).toHaveLength(1);
   });
 });
