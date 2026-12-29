@@ -12,7 +12,7 @@ import { deckFromEntries, describeViolation, validateDeck } from "./deck.js";
 import { resolveOfficialDeck } from "./official-deck.js";
 import { sampleDeck } from "./sample-deck.js";
 import { MatchHub, type SeatSocket } from "./hub.js";
-import { botNamed, botNames } from "./bots.js";
+import type { BotLoad, BotStore } from "./bots.js";
 import { Lobby } from "./lobby.js";
 import { ACCOUNT_NOT_FOUND, type AccountStore } from "./accounts.js";
 import type { MatchArchive } from "./archive.js";
@@ -73,6 +73,8 @@ export interface AppOptions {
   accounts: AccountStore;
   archive: MatchArchive;
   deckStore: DeckStore;
+  /** AI のファイルの保存先。渡さなければ、AI の座席は使えない。 */
+  bots?: BotStore | null;
   /** AI が手を指すまでの間。テストが待たずに済むように置く。 */
   botDelayMs?: number;
   /** AI どうしの対戦で、AI が手を指すまでの間。テストが待たずに済むように置く。 */
@@ -157,6 +159,7 @@ function readCount(name: string, value: string | undefined): number | null {
 export function createApp(options: AppOptions): App {
   const now = options.now ?? (() => Date.now());
   const { accounts, archive, deckStore } = options;
+  const bots = options.bots ?? null;
   const registry = new MatchRegistry();
   const lobby = new Lobby(registry, accounts, now);
   const limitOptions =
@@ -187,6 +190,7 @@ export function createApp(options: AppOptions): App {
           accounts,
           archive,
           deckStore,
+          bots,
           hub,
           now,
           accountLimit,
@@ -279,13 +283,14 @@ interface RouteContext {
   accounts: AccountStore;
   archive: MatchArchive;
   deckStore: DeckStore;
+  bots: BotStore | null;
   hub: MatchHub;
   now: () => number;
   accountLimit: RateLimit | null;
 }
 
 async function route(request: Request, origin: string, context: RouteContext): Promise<Response> {
-  const { lobby, registry, accounts, archive, deckStore, hub, now, accountLimit } = context;
+  const { lobby, registry, accounts, archive, deckStore, bots, hub, now, accountLimit } = context;
   const url = new URL(request.url);
 
   /**
@@ -419,7 +424,7 @@ async function route(request: Request, origin: string, context: RouteContext): P
     return json(outcome.ok ? 200 : 400, outcome);
   }
   if (request.method === "GET" && url.pathname === "/api/bots") {
-    return json(200, { bots: botNames() });
+    return json(200, { bots: bots === null ? [] : await bots.list() });
   }
   if (request.method === "POST" && url.pathname === "/api/join-bot") {
     const body = parseBody(joinBotRequestSchema, await readBody(request));
@@ -430,20 +435,43 @@ async function route(request: Request, origin: string, context: RouteContext): P
       ...(body.displayName === undefined ? {} : { displayName: body.displayName }),
       ...(body.seedShareCommit === undefined ? {} : { seedShareCommit: body.seedShareCommit }),
     };
-    const bot = botNamed(body.bot);
-    if (bot === null) return unknownBot(body.bot);
-    const outcome = lobby.joinBot(joining, await accounts.find(body.secret), bot, body.botDeck);
+    const known = await accounts.find(body.secret);
+    // R2 を読むのは、断る理由が無いと分かってからにする。
+    const refusal = lobby.refuseBot(joining, known, body.botDeck);
+    if (refusal !== null || known === null) return json(400, refusal);
+    if (bots === null) return noBotStore();
+    // 読み込みを待つあいだ、同じ人の次の要求はロビーが断る。
+    lobby.holdBotJoin(known.playerId);
+    let loaded: BotLoad;
+    try {
+      loaded = await bots.load(body.bot);
+    } finally {
+      lobby.releaseBotJoin(known.playerId);
+    }
+    if (!loaded.ok) return json(400, { ok: false, errors: [loaded.error] });
+    const outcome = lobby.joinBot(joining, known, loaded.bot, body.botDeck);
     if (!outcome.ok || !("seat" in outcome)) return json(400, outcome);
     hub.wakeBot(outcome.seat.seatToken);
     return json(200, outcome);
   }
   if (request.method === "POST" && url.pathname === "/api/watch-bots") {
     const body = parseBody(watchBotsRequestSchema, await readBody(request));
-    const zero = botNamed(body.bots[0]);
-    const one = botNamed(body.bots[1]);
-    if (zero === null) return unknownBot(body.bots[0]);
-    if (one === null) return unknownBot(body.bots[1]);
-    const outcome = lobby.watchBots(await accounts.find(body.secret), [zero, one], body.decks);
+    const known = await accounts.find(body.secret);
+    const refusal = lobby.refuseWatch(known, body.decks);
+    if (refusal !== null || known === null) return json(400, refusal);
+    if (bots === null) return noBotStore();
+    lobby.holdWatch(known.playerId);
+    let loaded: [BotLoad, BotLoad];
+    try {
+      // 読み込みは 1 つずつ並ぶので、同じ AI どうしなら 2 回目はキャッシュを使う。
+      loaded = [await bots.load(body.bots[0]), await bots.load(body.bots[1])];
+    } finally {
+      lobby.releaseWatch(known.playerId);
+    }
+    const [zero, one] = loaded;
+    if (!zero.ok) return json(400, { ok: false, errors: [zero.error] });
+    if (!one.ok) return json(400, { ok: false, errors: [one.error] });
+    const outcome = lobby.watchBots(known, [zero.bot, one.bot], body.decks);
     if (!outcome.ok) return json(400, outcome);
     hub.wakeWatch(outcome.spectatorToken);
     return json(200, outcome);
@@ -513,8 +541,8 @@ function accountNotFound(): Response {
   return json(404, { code: ACCOUNT_NOT_FOUND, error: "アカウントが見つからない" });
 }
 
-function unknownBot(name: string): Response {
-  return json(400, { ok: false, errors: [`AI「${name}」がいない`] });
+function noBotStore(): Response {
+  return json(400, { ok: false, errors: ["AI のファイルの保存先が無い"] });
 }
 
 function deckNotFound(): Response {

@@ -145,6 +145,8 @@ export interface CreateMatchOptions {
 export function createMatch(options: CreateMatchOptions): Match {
   const seedCommitment = options.seedCommitment ?? commitSeed();
   const game = startGame(seedCommitment.seed, options.decks, options.firstPlayer);
+  const bots = options.bots ?? NO_BOTS;
+  for (const seat of [0, 1] as const) bots[seat]?.sit(game, seat);
   return {
     matchId: options.matchId,
     seedCommitment,
@@ -156,7 +158,7 @@ export function createMatch(options: CreateMatchOptions): Match {
     startedAt: options.startedAt,
     firstPlayer: game.view("spectator").firstPlayer,
     tossWinner: tossWinner(seedCommitment.seed, options.decks),
-    bots: options.bots ?? NO_BOTS,
+    bots,
     game,
     mulligans: revealedHands(game.events("spectator")),
     version: 0,

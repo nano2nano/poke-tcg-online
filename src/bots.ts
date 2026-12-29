@@ -1,24 +1,57 @@
 /**
  * AI の座席（`docs/spec/battle-server.md` 7.3 節）。
  *
- * AI が受け取るのは座席の射影（`viewFor`）と選べる手だけで、人の座席に届くもの以上は見ない。
+ * 学習した AI のファイルを R2 の `bots/` に置き、名前で引いて片方の座席に座らせる。
+ * 方策は WASM の中でエンジンの盤面から自分の座席の射影を作って読むので、入力は人の座席に届くものと変わらない。
  * 手はサーバの中で選び、人の手と同じ `submitMove` を通す。
  */
 
-import type { Move, View } from "./engine.js";
+import type { R2Bucket } from "@cloudflare/workers-types/index.ts";
+import { Policy, type Game, type Player } from "./engine.js";
+
+/** AI のファイルの保存先。対局ログ（`matches/`）と同じバケットの別の接頭辞である。 */
+export const BOT_PREFIX = "bots/";
+
+/** 名前はキーの接頭辞より後ろそのもの。URL と画面にそのまま出るので、使える文字を絞る。 */
+const BOT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 
 /** 座席の `playerId` の頭。プレイヤーの識別子は UUID なので、人と重ならない。 */
 export const BOT_PLAYER_PREFIX = "bot:";
 
-/** 対局ログに残す、どの AI が指したか（6.2 節の `seats[].bot`）。 */
+/**
+ * 対局ログに残す、どの AI が指したか（6.2 節の `seats[].bot`）。
+ * 名前は置き換えられるので、重みのハッシュも残す。同じ名前で別のファイルを置いても、記録から見分けられる。
+ */
 export interface BotIdentity {
   name: string;
+  generation: number;
+  weightsSha256: string;
 }
 
 export interface Bot {
   identity: BotIdentity;
-  /** 候補の中から 1 つ選び、その位置を返す。 */
-  choose(view: View, legal: readonly Move[]): number;
+  /** 対戦の座席に就く。対戦を作るところが、最初の手より前に呼ぶ。 */
+  sit(game: Game, seat: Player): void;
+  /** 選んだ手の、`game.legalMoves(seat)` の中の位置。投了するなら null。 */
+  choose(game: Game, seat: Player): number | null;
+}
+
+/** AI のファイルのバイト列から AI を作る。形式か版が合わなければ投げる。 */
+export function botFromBytes(
+  name: string,
+  bytes: Uint8Array,
+  uniform: () => number = cryptoUniform,
+): Bot {
+  const policy = new Policy(bytes);
+  return {
+    identity: {
+      name,
+      generation: policy.header.generation,
+      weightsSha256: policy.header.weights.sha256,
+    },
+    sit: (game, seat) => game.seatBot(seat, policy),
+    choose: (game, seat) => game.botChoose(seat, uniform()),
+  };
 }
 
 /** [0, 1) の一様乱数。対戦の種とは別の出どころにする。AI の選び方が種の列を進めない。 */
@@ -26,20 +59,120 @@ function cryptoUniform(): number {
   return (crypto.getRandomValues(new Uint32Array(1))[0] as number) / 2 ** 32;
 }
 
-/** 選べる手から一様に選ぶ AI。 */
-export function randomBot(uniform: () => number = cryptoUniform): Bot {
-  return {
-    identity: { name: "random" },
-    choose: (_view, legal) => Math.floor(uniform() * legal.length),
-  };
-}
+export type BotLoad = { ok: true; bot: Bot } | { ok: false; error: string };
 
-const BOTS: readonly Bot[] = [randomBot()];
+/**
+ * 読んだ AI をキャッシュに持つ数。キャッシュの AI はそれぞれ Durable Object のメモリを占めるので、数を絞る。
+ * キャッシュに無い AI は R2 から読み直す。
+ */
+const LOADED_LIMIT = 4;
 
-export function botNames(): string[] {
-  return BOTS.map((bot) => bot.identity.name);
-}
+/**
+ * 一覧を覚えておく長さ。一覧はだれでも頼めるので、頼まれるたびに R2 を並べると、
+ * 回数で課金される操作を外から好きなだけ使わせることになる。
+ */
+const LIST_TTL_MS = 10_000;
 
-export function botNamed(name: string): Bot | null {
-  return BOTS.find((bot) => bot.identity.name === name) ?? null;
+/** AI 1 つの読み込みを待つ上限。これを越えたら、読み込みが返ってこないものとして諦める。 */
+const LOAD_TIMEOUT_MS = 30_000;
+
+export class BotStore {
+  /** キャッシュ。名前 → 読んだときの etag と AI。置き換えられたファイルは etag で見分けて読み直す。 */
+  private readonly loaded = new Map<string, { etag: string; bot: Bot }>();
+  private listed: { atMs: number; names: Promise<string[]> } | null = null;
+  /**
+   * 読み込みを 1 つずつ並べる。読んでいるあいだはファイルのバイト列を抱える。
+   * 並べれば、同時にいくつ頼まれても抱えるのは 1 つで（上限で諦めた読み込みが残っていなければ）、
+   * 同じ AI は 2 回目からキャッシュを使う。
+   */
+  private loading: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly bucket: R2Bucket,
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  /** 置いてある AI の名前。並べている途中の一覧も覚える。空のときに同時に頼まれても、R2 を並べるのは 1 回である。 */
+  list(): Promise<string[]> {
+    const nowMs = this.now();
+    if (this.listed !== null && nowMs - this.listed.atMs < LIST_TTL_MS) return this.listed.names;
+    const names = this.listAll();
+    const listed = { atMs: nowMs, names };
+    this.listed = listed;
+    // 失敗は覚えない。次に頼まれたときに並べ直す。
+    names.catch(() => {
+      if (this.listed === listed) this.listed = null;
+    });
+    return names;
+  }
+
+  private async listAll(): Promise<string[]> {
+    const names: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.bucket.list({
+        prefix: BOT_PREFIX,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      for (const object of page.objects) {
+        const name = object.key.slice(BOT_PREFIX.length);
+        if (BOT_NAME_PATTERN.test(name)) names.push(name);
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor !== undefined);
+    return names.sort();
+  }
+
+  load(name: string): Promise<BotLoad> {
+    // 返ってこない R2 の読み込みが 1 つあると、並んだ後ろの読み込みが全部止まる。待つのに上限を置く。
+    // 諦めた読み込みは止められないので、それが返るまでは次の読み込みと同時に走る。
+    const run = this.loading.then(async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<BotLoad>((resolve) => {
+        timer = setTimeout(
+          () => resolve({ ok: false, error: `AI「${name}」を読み終えられなかった` }),
+          LOAD_TIMEOUT_MS,
+        );
+      });
+      try {
+        return await Promise.race([this.loadNow(name), timedOut]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    this.loading = run.catch(() => undefined);
+    return run;
+  }
+
+  private async loadNow(name: string): Promise<BotLoad> {
+    if (!BOT_NAME_PATTERN.test(name)) return { ok: false, error: "AI の名前の形が違う" };
+    const key = `${BOT_PREFIX}${name}`;
+    const head = await this.bucket.head(key);
+    if (head === null) return { ok: false, error: `AI「${name}」が置かれていない` };
+    const cached = this.loaded.get(name);
+    if (cached?.etag === head.etag) {
+      // 使った順に並べ直す。溢れたときに捨てるのは先頭（いちばん長く使っていないもの）である。
+      this.loaded.delete(name);
+      this.loaded.set(name, cached);
+      return { ok: true, bot: cached.bot };
+    }
+    const object = await this.bucket.get(key);
+    if (object === null) return { ok: false, error: `AI「${name}」が置かれていない` };
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    let bot: Bot;
+    try {
+      bot = botFromBytes(name, bytes);
+    } catch (error) {
+      console.error(`${key} を AI として読めなかった:`, error);
+      return { ok: false, error: `AI「${name}」を読めない（形式か、エンジンの版が違う）` };
+    }
+    this.loaded.delete(name);
+    this.loaded.set(name, { etag: object.etag, bot });
+    while (this.loaded.size > LOADED_LIMIT) {
+      const oldest = this.loaded.keys().next().value;
+      if (oldest === undefined) break;
+      this.loaded.delete(oldest);
+    }
+    return { ok: true, bot };
+  }
 }

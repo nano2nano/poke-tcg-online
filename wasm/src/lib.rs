@@ -7,6 +7,7 @@ mod json;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use ptcg_cards::{Cards, STANDARD};
@@ -15,6 +16,7 @@ use ptcg_core::{
     ApplyError, Cx, Decision, DeckList, Event, GameConfig, GameState, Move, MoveList, Player,
     Viewer, abort, apply, apply_listed, decision, legal_moves, new_game, project_event, view,
 };
+use ptcg_play::bot::{Bot as Policy, Choice, Seat};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
@@ -135,11 +137,26 @@ pub fn catalog_json() -> Result<String, String> {
     .to_string())
 }
 
+/// AI の座席。方策は対戦をまたいで共有し、座席ごとの記憶は対戦ごとに持つ。
+struct BotSeat {
+    policy: Rc<Policy>,
+    seat: Seat,
+}
+
 /// 1 つの対戦の盤面と、最後の行動で起きたイベント。
-#[derive(Debug)]
 pub struct Session {
     state: GameState,
     events: Vec<Event>,
+    bots: [Option<BotSeat>; 2],
+}
+
+/// AI を組み込んだときのエンジンの commit と、方策の計算の版。AI のファイルはこの 2 つが合うものだけ読める。
+pub fn bot_build_json() -> String {
+    json!({ "engine": ptcg_play::ENGINE_COMMIT, "policy": ptcg_play::bot::POLICY }).to_string()
+}
+
+pub fn load_policy(bytes: &[u8]) -> Result<Rc<Policy>, String> {
+    Policy::load(&cards().table, bytes).map(Rc::new)
 }
 
 impl Session {
@@ -149,16 +166,51 @@ impl Session {
         let state = CX
             .with_borrow_mut(|cx| new_game(cx, &cfg, &mut events))
             .map_err(|e| e.to_string())?;
-        Ok(Session { state, events })
+        Ok(Session {
+            state,
+            events,
+            bots: [None, None],
+        })
     }
 
-    /// いまの盤面の写し。リプレイが、途中の盤面を覚えておくのに使う。
+    /// 座席 `who` に AI を就かせる。AI は適用された行動を数えるので、最初の行動より前に呼ぶ。
+    pub fn seat_bot(&mut self, who: u8, policy: &Rc<Policy>) -> Result<(), String> {
+        let who = seat(who)?;
+        self.bots[who.index()] = Some(BotSeat {
+            policy: Rc::clone(policy),
+            seat: Seat::new(policy, who),
+        });
+        Ok(())
+    }
+
+    /// AI の座席 `who` が選んだ行動の、[`Session::legal_moves`] の中の位置。投了を選んだら `None`。
+    ///
+    /// `uniform` は 0 以上 1 未満の一様乱数を返す。対戦の seed とは別の出どころにする。
+    pub fn bot_choose(
+        &mut self,
+        who: u8,
+        uniform: &mut dyn FnMut() -> f64,
+    ) -> Result<Option<usize>, String> {
+        let who = seat(who)?;
+        let bot = self.bots[who.index()]
+            .as_mut()
+            .ok_or("この座席に AI はいない")?;
+        let choice =
+            CX.with_borrow_mut(|cx| bot.seat.choose(cx, &bot.policy, &self.state, uniform))?;
+        Ok(match choice {
+            Choice::Move { index, .. } => Some(index),
+            Choice::Concede(_) => None,
+        })
+    }
+
+    /// いまの盤面の写し。リプレイが、途中の盤面を覚えておくのに使う。AI の座席は写さない。
     #[must_use]
     pub fn fork(&self) -> Session {
         let state = self.state.clone();
         Session {
             state,
             events: self.events.clone(),
+            bots: [None, None],
         }
     }
 
@@ -205,9 +257,19 @@ impl Session {
             }
             .to_string());
         };
+        let mv = list.as_slice()[ix];
         let mut events = Vec::new();
-        CX.with_borrow_mut(|cx| apply_listed(cx, &mut self.state, &list, ix, &mut events))
-            .map_err(|e| reason(&e))?;
+        CX.with_borrow_mut(|cx| {
+            // AI は、だれの行動でも適用の前後に知らせを受けて、同じ場面で選んだ行動と行動の数を追う。
+            for bot in self.bots.iter_mut().flatten() {
+                bot.seat.before(cx, &self.state, who, mv);
+            }
+            apply_listed(cx, &mut self.state, &list, ix, &mut events)
+        })
+        .map_err(|e| reason(&e))?;
+        for bot in self.bots.iter_mut().flatten() {
+            bot.seat.after(&events);
+        }
         self.events = events;
         Ok(())
     }
@@ -268,9 +330,29 @@ pub fn catalog() -> Result<String, JsError> {
     js(catalog_json())
 }
 
+#[wasm_bindgen(js_name = botBuild)]
+pub fn bot_build() -> String {
+    bot_build_json()
+}
+
+/// 読み込んだ AI のファイル。対戦が座席に就かせているあいだは、JavaScript の側で手放しても残る。
+#[wasm_bindgen]
+pub struct Bot(Rc<Policy>);
+
+#[wasm_bindgen]
+impl Bot {
+    #[wasm_bindgen(constructor)]
+    pub fn new(bytes: &[u8]) -> Result<Bot, JsError> {
+        js(load_policy(bytes)).map(Bot)
+    }
+
+    pub fn header(&self) -> String {
+        self.0.header().to_string()
+    }
+}
+
 /// [`Session`] を JavaScript へ出す。エラーは `Error` の `message` に理由の語を入れて投げる。
 #[wasm_bindgen]
-#[derive(Debug)]
 pub struct Game(Session);
 
 #[wasm_bindgen]
@@ -298,6 +380,16 @@ impl Game {
         js(self.0.apply(who, mv))
     }
 
+    #[wasm_bindgen(js_name = seatBot)]
+    pub fn seat_bot(&mut self, who: u8, bot: &Bot) -> Result<(), JsError> {
+        js(self.0.seat_bot(who, &bot.0))
+    }
+
+    #[wasm_bindgen(js_name = botChoose)]
+    pub fn bot_choose(&mut self, who: u8, uniform: f64) -> Result<Option<usize>, JsError> {
+        js(self.0.bot_choose(who, &mut || uniform))
+    }
+
     pub fn concede(&mut self, who: u8) -> Result<(), JsError> {
         js(self.0.concede(who))
     }
@@ -312,5 +404,92 @@ impl Game {
 
     pub fn events(&self, who: u8) -> Result<String, JsError> {
         js(self.0.events(who))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ptcg_core::rng::Rng;
+    use ptcg_play::bot::{pack, selfplay, uniform};
+    use ptcg_play::decks::DeckPool;
+    use ptcg_play::weights::sha256_hex;
+
+    fn policy() -> Rc<Policy> {
+        let weights = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../agent/docs/experiments/data/nonstop/start/g160.weights"
+        ))
+        .expect("学習のリポジトリの重み");
+        let header = json!({
+            "name": "test",
+            "engine": ptcg_play::ENGINE_COMMIT,
+            "policy": ptcg_play::bot::POLICY,
+            "weights": { "sha256": sha256_hex(&weights) },
+            "temperature": 1.0,
+            "repeat": "forbid",
+            "turnInputCap": 300,
+            "actionsPerTurnLimit": 5000,
+            "decks": [],
+        });
+        load_policy(&pack(&header, &weights).expect("AI のファイル")).expect("AI")
+    }
+
+    /// AI の座席を 2 つ置いた `Session` を、`selfplay` と同じ乱数の使い方で最後まで進める。
+    fn played(
+        policy: &Rc<Policy>,
+        seed: [u8; 32],
+        decks: &[DeckList; 2],
+        pick: [u8; 32],
+    ) -> Vec<(Player, usize)> {
+        let config = json!({
+            "seed": seed.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "decks": decks.each_ref().map(|d| d.entries.clone()),
+        });
+        let mut session = Session::start(&config.to_string()).expect("対戦");
+        for who in [0, 1] {
+            session.seat_bot(who, policy).expect("座席");
+        }
+        let mut pick = Rng::from_seed(pick);
+        let mut moves = Vec::new();
+        loop {
+            let who = match decision(&session.state) {
+                Decision::One(p) => p,
+                Decision::Both => Player::BOTH[pick.below(2) as usize],
+                Decision::Over(_) => break,
+            };
+            let seat = who.index() as u8;
+            let Some(index) = session
+                .bot_choose(seat, &mut || uniform(&mut pick))
+                .expect("AI の手")
+            else {
+                break;
+            };
+            let legal: Vec<Value> =
+                serde_json::from_str(&session.legal_moves(seat).expect("選べる手")).expect("JSON");
+            session
+                .apply(seat, &legal[index].to_string())
+                .expect("適用");
+            moves.push((who, index));
+        }
+        moves
+    }
+
+    #[test]
+    fn session_plays_the_same_game_as_the_training_loop() {
+        let table = &cards().table;
+        let policy = policy();
+        let pool = DeckPool::new(table, STANDARD).expect("デッキ");
+        // 157 は、同じ場面で同じ行動を選ばない規則が効く対戦。適用の前の知らせが抜けると、ここで手が変わる。
+        for g in [0u8, 1, 157] {
+            let decks = pool.generate(&mut Rng::from_seed([g; 32]));
+            let (seed, pick) = ([g.wrapping_add(100); 32], [g.wrapping_add(200); 32]);
+            let want = CX
+                .with_borrow_mut(|cx| {
+                    selfplay(cx, &policy, decks.clone(), STANDARD, seed, pick, None, None)
+                })
+                .expect("学習のループの対戦");
+            assert_eq!(played(&policy, seed, &decks, pick), want.moves);
+        }
     }
 }

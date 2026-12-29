@@ -1,6 +1,17 @@
 /** テストの共通の足場。ランダムな合法手で 1 対戦を最後まで指す。 */
 
-import { catalog, type CardDefId, type CardEntry, type Move, type Player } from "../src/engine.js";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import {
+  botBuild,
+  catalog,
+  type CardDefId,
+  type CardEntry,
+  type Move,
+  type Player,
+} from "../src/engine.js";
+import type { Bot } from "../src/bots.js";
 import type { DeckList } from "../src/deck.js";
 import { sampleDeck } from "../src/sample-deck.js";
 import { commitSeed } from "../src/fingerprint.js";
@@ -21,6 +32,48 @@ export function findDefId(matches: (card: CardEntry) => boolean): CardDefId {
 
 export function basicEnergyDefId(): CardDefId {
   return findDefId((card) => card.kind === "basicEnergy");
+}
+
+/** 方策を持たないテスト用の AI。選べる手から `pick` が位置を選ぶ。既定は一様に選ぶ。 */
+export function scriptedBot(
+  name: string,
+  pick: (legal: Move[]) => number | null = (legal) => Math.floor(Math.random() * legal.length),
+): Bot {
+  return {
+    identity: { name, generation: 0, weightsSha256: "" },
+    sit() {},
+    choose: (game, seat) => pick(game.legalMoves(seat)),
+  };
+}
+
+/** AI の学習のリポジトリにある重み。AI のファイルは、これに見出しを付けて作る。 */
+const WEIGHTS_PATH = fileURLToPath(
+  new URL("../agent/docs/experiments/data/nonstop/start/g160.weights", import.meta.url),
+);
+
+/**
+ * 学習した重みから作った AI のファイル（形式 `PKBOT1`）。`header` で見出しの欄を上書きできる。
+ * 見出しのエンジンと方策の版は、組み込んだものに合わせる。
+ */
+export function botFile(header: Record<string, unknown> = {}): Uint8Array {
+  const weights = readFileSync(WEIGHTS_PATH);
+  const text = Buffer.from(
+    JSON.stringify({
+      name: "test",
+      ...botBuild(),
+      generation: 160,
+      weights: { sha256: createHash("sha256").update(weights).digest("hex") },
+      temperature: 1,
+      repeat: "forbid",
+      turnInputCap: 300,
+      actionsPerTurnLimit: 5000,
+      decks: [],
+      ...header,
+    }),
+  );
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(text.length);
+  return Buffer.concat([Buffer.from("PKBOT1\n"), length, text, weights]);
 }
 
 /** `firstPlayer` を省くと、コイントスに勝った座席が先攻になる。 */

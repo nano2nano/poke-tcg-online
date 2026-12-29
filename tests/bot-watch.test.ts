@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountStore } from "../src/accounts.js";
-import { randomBot, type Bot } from "../src/bots.js";
+import type { Bot } from "../src/bots.js";
 import type { DeckList } from "../src/deck.js";
 import { MatchHub, type SeatSocket } from "../src/hub.js";
 import { BOT_WATCH_FULL, BOT_WATCH_LIMIT, BOT_WATCH_LIVE, Lobby } from "../src/lobby.js";
@@ -10,7 +10,7 @@ import type { MatchRecord } from "../src/log.js";
 import { concede, viewFor, type Match } from "../src/match.js";
 import type { ServerMessage } from "../src/protocol.js";
 import { MatchRegistry } from "../src/registry.js";
-import { legalDecks, startTossed } from "./helpers.js";
+import { legalDecks, scriptedBot, startTossed } from "./helpers.js";
 import { startStorage } from "./worker.js";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -21,7 +21,7 @@ let decks: [DeckList, DeckList];
 
 beforeAll(async () => {
   storage = await startStorage();
-  bot = randomBot();
+  bot = scriptedBot("scripted");
   decks = legalDecks();
 });
 
@@ -89,7 +89,7 @@ describe("AI どうしの対戦", () => {
 
     const record = arena.finished.at(-1);
     expect(record?.matchId).toBe(match.matchId);
-    expect(record?.seats.map((seat) => seat.bot?.name)).toEqual(["random", "random"]);
+    expect(record?.seats.map((seat) => seat.bot?.name)).toEqual(["scripted", "scripted"]);
     expect(record?.moves.every((move) => move.source === "bot")).toBe(true);
     expect(arena.registry.bySpectatorToken(spectatorToken)).toBeUndefined();
   });
@@ -136,8 +136,8 @@ describe("AI どうしの対戦", () => {
     const arena = newArena();
     const { match } = await opened(arena);
     expect(match.seats.map((seat) => seat.displayName)).toEqual([
-      "AI random（1）",
-      "AI random（2）",
+      "AI scripted（1）",
+      "AI scripted（2）",
     ]);
     concede(match, 0, 0);
     arena.hub.endMatch(match);
@@ -175,14 +175,12 @@ describe("AI どうしの対戦を立てる", () => {
 
   // 同時の配置の手は相手の画面に届かないので、待っても見せ終えたという知らせは来ない。
   it("人が置き終えたあとに AI が続けて置くとき、人の画面の知らせを待たない", async () => {
-    const placer: Bot = {
-      identity: { name: "placer" },
-      choose: (_view, legal) =>
-        Math.max(
-          0,
-          legal.findIndex((move) => move.type === "setupPlace"),
-        ),
-    };
+    const placer = scriptedBot("placer", (legal) =>
+      Math.max(
+        0,
+        legal.findIndex((move) => move.type === "setupPlace"),
+      ),
+    );
     let followed = false;
     for (let attempt = 0; attempt < 20 && !followed; attempt++) {
       // AI を人より遅くして、人が先に置き終えるようにする。

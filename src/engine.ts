@@ -8,7 +8,13 @@
  * 読んだ側が `initEngine` で渡す。
  */
 
-import { catalog as wasmCatalog, Game as WasmGame, initSync } from "../wasm/pkg/ptcg_wasm.js";
+import {
+  Bot as WasmBot,
+  botBuild as wasmBotBuild,
+  catalog as wasmCatalog,
+  Game as WasmGame,
+  initSync,
+} from "../wasm/pkg/ptcg_wasm.js";
 
 export type Player = 0 | 1;
 export type Viewer = Player | "spectator";
@@ -407,6 +413,34 @@ export function catalog(): Catalog {
   return cachedCatalog;
 }
 
+/** AI のファイルの見出しのうち、サーバが読むもの。 */
+export interface PolicyHeader {
+  generation: number;
+  weights: { sha256: string };
+}
+
+/** AI のファイルが合わせる相手。AI を組み込んだときのエンジンの commit と、方策の計算の版。 */
+export function botBuild(): { engine: string; policy: string } {
+  return JSON.parse(wasmBotBuild()) as { engine: string; policy: string };
+}
+
+/** 読み込んだ AI のファイル。対戦をまたいで使い回せる。 */
+export class Policy {
+  readonly #inner: WasmBot;
+  readonly header: PolicyHeader;
+
+  /** 形式か版が合わない、または壊れているファイルなら投げる。 */
+  constructor(bytes: Uint8Array) {
+    this.#inner = new WasmBot(bytes);
+    this.header = JSON.parse(this.#inner.header()) as PolicyHeader;
+  }
+
+  /** `game` の座席に就く。対戦の最初の手より前に呼ぶ。 */
+  sit(game: WasmGame, who: Player): void {
+    game.seatBot(who, this.#inner);
+  }
+}
+
 const VIEWER_CODE = { 0: 0, 1: 1, spectator: 2 } as const;
 
 /** 1 つの対戦の盤面。使い終えたら `free` で WASM の側のメモリを返す。 */
@@ -434,6 +468,18 @@ export class Game {
   /** `move` は `legalMoves` が返した要素のどれかと同じ中身で渡す。断られたら `ApplyError` を投げ、盤面は変わらない。 */
   apply(who: Player, move: Move): void {
     this.#guarded(() => this.#inner.apply(who, JSON.stringify(move)));
+  }
+
+  seatBot(who: Player, policy: Policy): void {
+    policy.sit(this.#inner, who);
+  }
+
+  /**
+   * AI の座席が選んだ手の、`legalMoves` の中の位置。投了を選んだら null。
+   * `uniform` は 0 以上 1 未満の一様乱数で、対戦の seed とは別の出どころから渡す。
+   */
+  botChoose(who: Player, uniform: number): number | null {
+    return this.#inner.botChoose(who, uniform) ?? null;
   }
 
   /** 負けを認める。決める人でなくても受け付ける。 */

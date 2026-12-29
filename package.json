@@ -5,8 +5,9 @@
   "description": "ポケモンカードゲームのオンライン対戦サーバ（poke-tcg-engine-rust をルール判定に使う）",
   "type": "module",
   "scripts": {
-    "engine:sync": "git submodule update --init --depth 1 engine-rust",
+    "engine:sync": "git submodule update --init --depth 1 engine-rust agent",
     "engine:build": "cd wasm && cargo build --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/ptcg_wasm.wasm",
+    "engine:test": "cd wasm && cargo test --release",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web && tsc --noEmit -p e2e",
     "test": "vitest run",
     "fmt": "oxfmt .",
@@ -16,6 +17,7 @@
     "build": "vite build",
     "deploy": "tsx tools/deploy.ts",
     "replay:verify": "tsx tools/replay-verify.ts",
+    "bot:check": "tsx tools/check-bot.ts",
     "verify:all": "npm run typecheck && npm run fmt:check && npm run lint && npm run test",
     "test:e2e": "playwright test"
   },

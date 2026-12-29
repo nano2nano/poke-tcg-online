@@ -27,7 +27,7 @@ npm run engine:build   # エンジンを WASM にビルドする
 npm run dev            # http://localhost:5173
 ```
 
-`--recurse-submodules` を忘れた場合は `npm run engine:sync` でエンジンを取り込む。
+`--recurse-submodules` を忘れた場合は `npm run engine:sync` でエンジンと AI を取り込む。
 
 エンジンは Rust で書かれていて、Worker からは WASM にして呼ぶ（`wasm/`）。ビルドには rustup と、
 `wasm/Cargo.toml` の `wasm-bindgen` と同じ版の `wasm-bindgen-cli` が要る。エンジンを上げたら、もう一度ビルドする。
@@ -52,8 +52,20 @@ AI どうしの対戦を見る「観戦」（`/watch`）に分かれる。保存
 
 ## AI と対戦する
 
-画面の「AI と対戦する」から、選べる手から一様に選ぶ AI（`random`）と指せる（仕様 7.3 節）。
-AI との対戦はレーティングを動かさない。
+画面の「AI と対戦する」から、学習した AI と指せる（仕様 7.3 節）。AI との対戦はレーティングを動かさない。
+
+AI は [poke-tcg-agent](https://github.com/nano2nano/poke-tcg-agent)（private、submodule の `agent/`）が育てた方策で、
+方策の計算はそのクレートを WASM に組み込んで使う。AI のファイルは R2 の `bots/<名前>` に置き、画面は置いてある名前から選ぶ。
+置く前に、組み込んだエンジンと方策で読めるかを確かめる。
+
+```sh
+npm run bot:check -- <AI のファイル>
+npx wrangler r2 object put poke-tcg-online-matches/bots/<名前> --file <AI のファイル> --remote
+```
+
+手元の `npm run dev` で指すときは、`--remote` の代わりに `--local` で手元の R2 に置く。
+
+エンジンか `agent/` を上げると、それより前に作ったファイルは読み込みで断られる。上げたら、同じ commit で作ったファイルを置き直す。
 
 「観戦」のページで AI を 2 人選ぶと、AI どうしの対戦を、観戦の画面で両者の手札まで見られる。
 AI に握らせるデッキは、保存したデッキとサンプルデッキから選ぶ。
@@ -79,10 +91,11 @@ npm run replay:verify matches    # R2 から落とした対局ログを再生し
 job の名前は `verify` で、ブランチ保護の required check はこれを指す。
 main では、そのあと deploy の job が本番へ出す（`docs/deploy.md`）。
 
-エンジンは private なので、submodule の取得だけ deploy key（読み取り専用の SSH 秘密鍵）で行う。
-鍵は Actions secret の `ENGINE_RUST_DEPLOY_KEY` に置く。リポジトリ自身の checkout には既定の
+エンジンと AI は private なので、submodule の取得だけ deploy key（読み取り専用の SSH 秘密鍵）で行う。
+鍵は Actions secret に置く。エンジンの鍵が `ENGINE_RUST_DEPLOY_KEY`、AI の鍵が `AGENT_DEPLOY_KEY` である。
+dependabot の実行にも渡るよう、Dependabot secret にも同じ名前で置く。リポジトリ自身の checkout には既定の
 トークンを使い、鍵を渡さない。**fork から来た pull request にはシークレットが渡らないため、
-エンジンを取得できず検査が落ちる。** その変更を検査するには、このリポジトリのブランチへ push すること。
+submodule を取得できず検査が落ちる。** その変更を検査するには、このリポジトリのブランチへ push すること。
 
 ## 手を入れるときに気をつけること
 

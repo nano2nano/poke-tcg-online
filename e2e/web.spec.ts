@@ -2678,7 +2678,11 @@ test("追い越された局面の再現できない地点は、見出しに出�
  * AI は候補の先頭を指す。
  */
 async function botWatchMessages(moves: number): Promise<string[]> {
-  const first: Bot = { identity: { name: "first" }, choose: () => 0 };
+  const first: Bot = {
+    identity: { name: "first", generation: 0, weightsSha256: "" },
+    sit() {},
+    choose: () => 0,
+  };
   const registry = new MatchRegistry();
   const match = createMatch({
     matchId: "e2e-bot-watch",

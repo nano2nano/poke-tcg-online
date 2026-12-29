@@ -86,7 +86,7 @@ main へ入れると、GitHub Actions が検査のあとに出す（`.github/wor
    | `CLOUDFLARE_API_TOKEN`  | 1 で作ったトークン      |
    | `CLOUDFLARE_ACCOUNT_ID` | 2 で控えたアカウント ID |
 
-エンジンを取る鍵は、検査と同じ `ENGINE_RUST_DEPLOY_KEY` を使う。
+エンジンと AI を取る鍵は、検査と同じ `ENGINE_RUST_DEPLOY_KEY` と `AGENT_DEPLOY_KEY` を使う。
 
 ### 見られる人を Cloudflare Access で絞るとき
 

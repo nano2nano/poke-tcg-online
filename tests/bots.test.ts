@@ -1,0 +1,264 @@
+/** 学習した AI の読み込みと、AI の座席（`docs/spec/battle-server.md` 7.3 節）。 */
+
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { AccountStore } from "../src/accounts.js";
+import { BOT_PREFIX, botFromBytes, BotStore, type Bot } from "../src/bots.js";
+import { botBuild } from "../src/engine.js";
+import { commitSeed, engineFingerprint } from "../src/fingerprint.js";
+import { MatchHub } from "../src/hub.js";
+import { BOT_MATCH_LIVE, BOT_WATCH_LIVE, Lobby } from "../src/lobby.js";
+import { createMatch, deciders, legalMovesFor, submitMove, type Match } from "../src/match.js";
+import { MatchRegistry } from "../src/registry.js";
+import { botFile, legalDecks, scriptedBot, seededUniform, startTossed } from "./helpers.js";
+import { startStorage } from "./worker.js";
+
+let storage: Awaited<ReturnType<typeof startStorage>>;
+
+beforeAll(async () => {
+  storage = await startStorage();
+});
+
+afterAll(async () => {
+  await storage.close();
+});
+
+/** 見出しの長さの欄が始まる位置。その前は形式の印である。 */
+const HEADER_LENGTH_AT = 7;
+
+function headerOf(file: Uint8Array): { generation: number; weights: { sha256: string } } {
+  const length = new DataView(file.buffer, file.byteOffset).getUint32(HEADER_LENGTH_AT, true);
+  const start = HEADER_LENGTH_AT + 4;
+  return JSON.parse(new TextDecoder().decode(file.subarray(start, start + length))) as ReturnType<
+    typeof headerOf
+  >;
+}
+
+describe("AI のファイルを読む", () => {
+  it("読んだ AI は、どのファイルかを記録できる形で持つ", () => {
+    const file = botFile();
+    const header = headerOf(file);
+    expect(botFromBytes("learned", file).identity).toEqual({
+      name: "learned",
+      generation: header.generation,
+      weightsSha256: header.weights.sha256,
+    });
+  });
+
+  it("エンジンか方策の版が違うファイルは読まない", () => {
+    expect(() => botFromBytes("old-engine", botFile({ engine: "0".repeat(40) }))).toThrow(
+      "エンジン",
+    );
+    expect(() => botFromBytes("old-policy", botFile({ policy: "0".repeat(16) }))).toThrow(
+      "方策の計算の版",
+    );
+  });
+
+  it("重みが見出しのハッシュと合わないファイル、途中で切れたファイル、AI でないバイト列は読まない", () => {
+    const file = botFile();
+    const flipped = file.slice();
+    flipped[flipped.length - 1] = (flipped.at(-1) as number) ^ 1;
+    expect(() => botFromBytes("flipped", flipped)).toThrow("SHA-256");
+    expect(() => botFromBytes("cut", file.subarray(0, file.length - 1))).toThrow("SHA-256");
+    expect(() => botFromBytes("text", new TextEncoder().encode("AI ではない"))).toThrow("PKBOT1");
+  });
+
+  // AI のファイルは学習したエンジンの commit を名乗る。組み込んだ AI が別の commit のエンジンを
+  // 前提にしていると、その commit のファイルを、違うエンジンの上で読めてしまう。
+  it("組み込んだ AI が前提にするエンジンは、対戦を動かすエンジンと同じ commit である", () => {
+    expect(botBuild().engine).toBe(engineFingerprint().commit.replace(/-dirty$/, ""));
+  });
+});
+
+/** AI どうしで決着まで進める。 */
+function playBots(match: Match): void {
+  for (;;) {
+    const seat = deciders(match)[0];
+    if (seat === undefined) return;
+    const legal = legalMovesFor(match, seat);
+    const chosen = (match.bots[seat] as Bot).choose(match.game, seat);
+    if (legal === null || chosen === null) throw new Error("AI が手を選ばなかった");
+    const outcome = submitMove(match, seat, match.version, legal[chosen]!, 0, null, "bot");
+    if (!outcome.ok) throw new Error(`AI の手が断られた: ${outcome.reason}`);
+  }
+}
+
+function botMatch(bots: [Bot, Bot]): Match {
+  return createMatch({
+    matchId: "bots",
+    decks: legalDecks(),
+    seats: [
+      { playerId: "bot:a", displayName: "AI a", rating: null },
+      { playerId: "bot:b", displayName: "AI b", rating: null },
+    ],
+    seatTokens: ["seat-0", "seat-1"],
+    spectatorToken: "watch",
+    nowMs: 0,
+    startedAt: new Date(0).toISOString(),
+    seedCommitment: commitSeed("bots-6"),
+    bots,
+  });
+}
+
+describe("学習した AI の座席", () => {
+  it("選んだ手はどれも受理されて決着まで進み、同じ乱数なら同じ対戦になる", () => {
+    const file = botFile();
+    const played = () => {
+      const uniform = seededUniform(7);
+      const match = botMatch([botFromBytes("a", file, uniform), botFromBytes("b", file, uniform)]);
+      playBots(match);
+      return match.moves.map(({ seat, move }) => ({ seat, move }));
+    };
+    const first = played();
+    expect(first.length).toBeGreaterThan(20);
+    expect(played()).toEqual(first);
+  });
+
+  it("座席に就いていない AI は手を選べない", () => {
+    const bot = botFromBytes("a", botFile());
+    const match = botMatch([scriptedBot("x"), scriptedBot("y")]);
+    const seat = deciders(match)[0]!;
+    expect(() => bot.choose(match.game, seat)).toThrow("この座席に AI はいない");
+  });
+});
+
+interface Arena {
+  lobby: Lobby;
+  registry: MatchRegistry;
+  hub: MatchHub;
+  accounts: AccountStore;
+}
+
+function newArena(): Arena {
+  const registry = new MatchRegistry();
+  const accounts = new AccountStore(storage.db);
+  return {
+    registry,
+    accounts,
+    lobby: new Lobby(registry, accounts),
+    hub: new MatchHub({ registry, botDelayMs: 0, watchDelayMs: 0 }),
+  };
+}
+
+/** `bot` を相手に対戦を始め、AI が選ぶところまで人の手を進めて、AI を動かす。 */
+async function against(arena: Arena, bot: Bot): Promise<Match> {
+  const [deck, botDeck] = legalDecks();
+  const { account, secret } = await arena.accounts.create("ひと", 0);
+  const joined = arena.lobby.joinBot({ secret, deck }, account, bot, botDeck);
+  if (!joined.ok || !("seat" in joined)) throw new Error("AI と対戦できなかった");
+  startTossed(arena.registry);
+  const match = arena.registry.bySeatToken(joined.seat.seatToken)!.match;
+  while (!deciders(match).includes(1)) {
+    const move = legalMovesFor(match, 0)![0]!;
+    if (!submitMove(match, 0, match.version, move, 0, null).ok) throw new Error("手が断られた");
+  }
+  arena.hub.wakeBot(joined.seat.seatToken);
+  return match;
+}
+
+describe("AI が指せないとき", () => {
+  it("AI が投了を選んだら、AI の投了で終える。AI の手は残さない", async () => {
+    const arena = newArena();
+    const match = await against(
+      arena,
+      scriptedBot("gives-up", () => null),
+    );
+    await vi.waitFor(() => expect(match.result).not.toBeNull());
+    expect(match.result).toEqual({ kind: "concede", winner: 0, conceded: 1 });
+    expect(match.moves.every((move) => move.source === "human")).toBe(true);
+  });
+
+  it("AI が投げたら、AI の投了で終える", async () => {
+    const arena = newArena();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const match = await against(
+      arena,
+      scriptedBot("throws", () => {
+        throw new Error("選べない");
+      }),
+    );
+    await vi.waitFor(() => expect(match.result).not.toBeNull());
+    expect(match.result).toEqual({ kind: "concede", winner: 0, conceded: 1 });
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+});
+
+describe("AI を読んでいるあいだ", () => {
+  it("同じ人の次の AI との対戦を、席なしで断る", async () => {
+    const arena = newArena();
+    const { account, secret } = await arena.accounts.create("ひと", 0);
+    const [deck, botDeck] = legalDecks();
+    arena.lobby.holdBotJoin(account.playerId);
+    const refused = arena.lobby.refuseBot({ secret, deck }, account, botDeck);
+    expect(refused).toMatchObject({ ok: false, code: BOT_MATCH_LIVE });
+    expect(refused).not.toHaveProperty("seat");
+
+    arena.lobby.releaseBotJoin(account.playerId);
+    expect(arena.lobby.refuseBot({ secret, deck }, account, botDeck)).toBeNull();
+  });
+
+  it("同じ人の相手さがしも断る", async () => {
+    const arena = newArena();
+    const { account, secret } = await arena.accounts.create("ひと", 0);
+    arena.lobby.holdBotJoin(account.playerId);
+    expect(arena.lobby.join({ secret, deck: legalDecks()[0] }, account)).toMatchObject({
+      ok: false,
+      code: BOT_MATCH_LIVE,
+    });
+    expect(arena.lobby.waitingCount()).toBe(0);
+  });
+
+  it("同じ人の次の AI どうしの対戦を断る", async () => {
+    const arena = newArena();
+    const { account } = await arena.accounts.create("見る人", 0);
+    arena.lobby.holdWatch(account.playerId);
+    expect(arena.lobby.refuseWatch(account, legalDecks())).toMatchObject({
+      ok: false,
+      code: BOT_WATCH_LIVE,
+    });
+
+    arena.lobby.releaseWatch(account.playerId);
+    expect(arena.lobby.refuseWatch(account, legalDecks())).toBeNull();
+  });
+});
+
+describe("AI のファイルの保存先", () => {
+  it("同じファイルは読み直さず、置き換えたファイルは読み直す", async () => {
+    const store = new BotStore(storage.archive);
+    await storage.archive.put(`${BOT_PREFIX}same`, botFile({ generation: 1 }));
+    const first = await store.load("same");
+    const again = await store.load("same");
+    expect(first.ok && again.ok && first.bot === again.bot).toBe(true);
+
+    await storage.archive.put(`${BOT_PREFIX}same`, botFile({ generation: 2 }));
+    const replaced = await store.load("same");
+    expect(replaced.ok && replaced.bot.identity.generation).toBe(2);
+  });
+
+  it("名前の形が違うもの、置いていないもの、AI として読めないものは断る", async () => {
+    const store = new BotStore(storage.archive);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await storage.archive.put(`${BOT_PREFIX}broken`, "AI ではない");
+    // 置いてあっても、名前の形が違えば読まない。
+    await storage.archive.put(`${BOT_PREFIX}dir/nested`, botFile());
+    expect((await store.load("dir/nested")).ok).toBe(false);
+    expect((await store.load("not-there")).ok).toBe(false);
+    expect((await store.load("broken")).ok).toBe(false);
+    logged.mockRestore();
+  });
+
+  it("一覧は名前の形に合うものだけを並べ、しばらくは R2 を読み直さない", async () => {
+    let nowMs = 0;
+    const store = new BotStore(storage.archive, () => nowMs);
+    await storage.archive.put(`${BOT_PREFIX}list-b`, "x");
+    await storage.archive.put(`${BOT_PREFIX}list-a`, "x");
+    await storage.archive.put(`${BOT_PREFIX}list/nested`, "x");
+    const listed = (await store.list()).filter((name) => name.startsWith("list"));
+    expect(listed).toEqual(["list-a", "list-b"]);
+
+    await storage.archive.put(`${BOT_PREFIX}list-c`, "x");
+    expect(await store.list()).not.toContain("list-c");
+    nowMs = 60_000;
+    expect(await store.list()).toContain("list-c");
+  });
+});

@@ -1,17 +1,31 @@
-/** AI と、本物のサーバを通して 1 局指す（`docs/spec/battle-server.md` 7.3 節）。 */
+/**
+ * 学習した AI と、本物のサーバを通して 1 局指す（`docs/spec/battle-server.md` 7.3 節）。
+ *
+ * AI のファイルを R2 から読んで WASM に渡すところは、Worker を起こさないと通らない。
+ */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { INITIAL_RATING } from "../src/accounts.js";
 import type { MatchRecord } from "../src/log.js";
 import type { ClientMessage, ServerMessage } from "../src/protocol.js";
-import { legalDecks } from "./helpers.js";
+import { BOT_PREFIX } from "../src/bots.js";
+import { botFile, legalDecks } from "./helpers.js";
 import { startWorker, type TestWorker } from "./worker.js";
 
 let worker: TestWorker;
+/** 置いた AI のファイルの見出し。 */
+let bot: { generation: number; weights: { sha256: string } };
 
 beforeAll(async () => {
   worker = await startWorker({ ACCOUNT_BURST: "0", BOT_DELAY_MS: "0", WATCH_DELAY_MS: "0" });
+  const file = botFile();
+  bot = JSON.parse(
+    new TextDecoder().decode(
+      file.subarray(11, 11 + new DataView(file.buffer, file.byteOffset).getUint32(7, true)),
+    ),
+  );
+  await worker.archive.put(`${BOT_PREFIX}learned`, file);
 });
 
 afterAll(async () => {
@@ -67,9 +81,9 @@ async function recordOf(playerId: string): Promise<MatchRecord | undefined> {
 }
 
 describe("AI と対戦する", () => {
-  it("AI が一覧に出る", async () => {
+  it("置いた AI が一覧に出る", async () => {
     const response = await fetch(`http://${worker.host}/api/bots`);
-    expect(await response.json()).toEqual({ bots: ["random"] });
+    expect(await response.json()).toEqual({ bots: ["learned"] });
   });
 
   it("置いていない AI は断る", async () => {
@@ -88,7 +102,7 @@ describe("AI と対戦する", () => {
     const { secret, account } = (await postJson("/api/account", { displayName: "ひと" })).body;
     const joined = await postJson("/api/join-bot", {
       secret,
-      bot: "random",
+      bot: "learned",
       botDeck: legalDecks()[1],
       deck: legalDecks()[0],
     });
@@ -99,7 +113,11 @@ describe("AI と対戦する", () => {
     const me = (await postJson("/api/account/me", { secret })).body;
     expect(me).toMatchObject({ rating: INITIAL_RATING, games: 0 });
     const record = await recordOf(account.playerId);
-    expect(record?.seats[1].bot).toEqual({ name: "random" });
+    expect(record?.seats[1].bot).toEqual({
+      name: "learned",
+      generation: bot.generation,
+      weightsSha256: bot.weights.sha256,
+    });
     expect(record?.moves.some((move) => move.source === "bot")).toBe(true);
     const listed = (await postJson("/api/matches", { secret })).body.matches as JsonBody[];
     expect(listed.map((summary) => summary.matchId)).toEqual([record?.matchId]);
@@ -107,7 +125,7 @@ describe("AI と対戦する", () => {
     // 決着が付けば、次の AI との対戦を始められる。
     const next = await postJson("/api/join-bot", {
       secret,
-      bot: "random",
+      bot: "learned",
       botDeck: legalDecks()[1],
       deck: legalDecks()[0],
     });
@@ -115,7 +133,7 @@ describe("AI と対戦する", () => {
     // 続いているあいだは断り、その席を返す。
     const refused = await postJson("/api/join-bot", {
       secret,
-      bot: "random",
+      bot: "learned",
       botDeck: legalDecks()[1],
       deck: legalDecks()[0],
     });
@@ -127,7 +145,7 @@ describe("AI と対戦する", () => {
     const { secret, account } = (await postJson("/api/account", { displayName: "ひと" })).body;
     const built = (await (await fetch(`http://${worker.host}/api/sample-deck`)).json()) as JsonBody;
     const join = (botDeck: unknown) =>
-      postJson("/api/join-bot", { secret, bot: "random", botDeck, deck: legalDecks()[0] });
+      postJson("/api/join-bot", { secret, bot: "learned", botDeck, deck: legalDecks()[0] });
 
     const refused = await join({ cards: [] });
     expect(refused.status).toBe(400);
@@ -147,7 +165,7 @@ describe("AI どうしの対戦を見る", () => {
     const { secret } = (await postJson("/api/account", { displayName: "見る人" })).body;
     const request = {
       secret,
-      bots: ["random", "random"],
+      bots: ["learned", "learned"],
       decks: legalDecks(),
     };
     const opened = await postJson("/api/watch-bots", request);
@@ -179,7 +197,7 @@ describe("AI どうしの対戦を見る", () => {
     for (const { key } of objects) {
       records.push(JSON.parse(await (await worker.archive.get(key))!.text()) as MatchRecord);
     }
-    const record = records.find((each) => each.seats.every((seat) => seat.bot?.name === "random"));
+    const record = records.find((each) => each.seats.every((seat) => seat.bot?.name === "learned"));
     expect(record?.moves.length).toBe(deltas.length);
   });
 
@@ -189,7 +207,7 @@ describe("AI どうしの対戦を見る", () => {
     const watch = (second: unknown) =>
       postJson("/api/watch-bots", {
         secret,
-        bots: ["random", "random"],
+        bots: ["learned", "learned"],
         decks: [legalDecks()[0], second],
       });
 

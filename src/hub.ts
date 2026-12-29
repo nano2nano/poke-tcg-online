@@ -452,7 +452,7 @@ export class MatchHub {
   }
 
   /**
-   * AI の 1 手。AI に渡すのは座席の射影と選べる手だけで、人の座席に届くもの以上は渡さない（1 節の S-2）。
+   * AI の 1 手。
    *
    * **AI が指せなかったら、AI の投了で終える。** AI が投げたときも、手が断られたときも同じである。
    * 止めたまま待たせると、人は指さない AI を待ち続ける。
@@ -464,7 +464,9 @@ export class MatchHub {
     if (legal === null) return;
     let move: Move | undefined;
     try {
-      move = legal[bot.choose(viewFor(match, seat), legal)];
+      const chosen = bot.choose(match.game, seat);
+      // null は AI が自分から選んだ投了で、下で投了にする。
+      move = chosen === null ? undefined : legal[chosen];
     } catch (error) {
       console.error(
         `AI ${bot.identity.name} が手を選べなかった。投了で終える（${match.matchId}）:`,

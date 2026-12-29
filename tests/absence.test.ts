@@ -4,13 +4,12 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { randomBot } from "../src/bots.js";
 import type { Player } from "../src/engine.js";
 import { commitSeed } from "../src/fingerprint.js";
 import { ABSENCE_LIMIT_MS, IDLE_LIMIT_MS, MatchHub, type SeatSocket } from "../src/hub.js";
 import { createMatch, deciders, opponent, submitMove, type Match } from "../src/match.js";
 import { MatchRegistry } from "../src/registry.js";
-import { legalDecks, newMatch, nextToMove, toMove } from "./helpers.js";
+import { legalDecks, newMatch, nextToMove, scriptedBot, toMove } from "./helpers.js";
 
 const socket = (): SeatSocket => ({ send() {}, close() {} });
 
@@ -109,7 +108,7 @@ describe("放置された対戦", () => {
   });
 
   it("AI の座席は接続を持たないが、離れた座席としては数えない", () => {
-    const bot = randomBot();
+    const bot = scriptedBot("scripted");
     // 先攻を変えて、AI が先に手を持つ対戦を探す。
     const match = ([0, 1] as Player[])
       .map((firstPlayer) =>
