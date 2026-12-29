@@ -156,25 +156,44 @@ test("AI との対戦と AI どうしの対戦には、選んだデッキのカ�
       await route.fulfill({ status: 400, json: { ok: false, errors: ["断った"] } });
     });
   }
-  const deck = { cards: expect.any(Array) };
+  const sample = (await (await page.request.get("/api/sample-deck")).json()) as object;
+  const learned = [{ cards: ["一位"] }, { cards: ["二位"] }];
   // テストのサーバの R2 には AI のファイルを置いていない。
-  await page.route("**/api/bots", (route) => route.fulfill({ json: { bots: ["learned"] } }));
+  await page.route("**/api/bots", (route) =>
+    route.fulfill({
+      json: { bots: ["learned", "plain"], decks: { learned, plain: [] } },
+    }),
+  );
 
+  // 選ばなければ、その AI が学習で握っていたデッキの 1 位を送る。
   await page.goto("/");
-  await expect(page.locator("#bot-button")).toBeEnabled();
+  await expect(page.locator("#bot-deck")).toHaveValue("learned:0");
   await page.click("#bot-button");
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0]).toMatchObject({ botDeck: deck });
+  expect(sent[0]).toMatchObject({ bot: "learned", botDeck: learned[0] });
+
+  await page.selectOption("#bot-deck", "learned:1");
+  await page.click("#bot-button");
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toMatchObject({ botDeck: learned[1] });
+
+  // 学習のデッキを持たない AI に替えると、選んだ順位のデッキは無いので、サンプルデッキになる。
+  await page.selectOption("#bot", "plain");
+  await expect(page.locator("#bot-deck")).toHaveValue("sample");
+  await page.click("#bot-button");
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent[2]).toMatchObject({ bot: "plain", botDeck: sample });
 
   await page.goto("/watch");
-  await expect(page.locator("#watch-bots-button")).toBeEnabled();
+  await page.selectOption("#watch-bot-1", "plain");
+  await page.selectOption("#watch-deck-0", "learned:1");
   await page.click("#watch-bots-button");
-  await expect.poll(() => sent.length).toBe(2);
-  expect(sent[1]).toMatchObject({ decks: [deck, deck] });
+  await expect.poll(() => sent.length).toBe(4);
+  expect(sent[3]).toMatchObject({ bots: ["learned", "plain"], decks: [learned[1], sample] });
 });
 
 test("選べる AI が 1 つも無ければ、そう出す", async ({ page }) => {
-  await page.route("**/api/bots", (route) => route.fulfill({ json: { bots: [] } }));
+  await page.route("**/api/bots", (route) => route.fulfill({ json: { bots: [], decks: {} } }));
   await page.goto("/");
   await expect(page.locator("#bot-none")).toBeVisible();
   await expect(page.locator("#bot-button")).toBeDisabled();

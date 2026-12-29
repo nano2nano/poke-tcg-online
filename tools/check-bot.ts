@@ -7,7 +7,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { botFromBytes } from "../src/bots.js";
+import { botFromBytes, learnedDecks } from "../src/bots.js";
 import { botBuild, initEngine } from "../src/engine.js";
 import { ENGINE_WASM_PATH } from "./engine-identity.js";
 
@@ -18,8 +18,11 @@ if (path === undefined) {
 }
 initEngine(readFileSync(ENGINE_WASM_PATH));
 try {
-  const { identity } = botFromBytes(path, readFileSync(path));
+  const bytes = readFileSync(path);
+  const { identity } = botFromBytes(path, bytes);
   console.log(`読める。世代 ${identity.generation}、重みの SHA-256 ${identity.weightsSha256}`);
+  // 画面が AI のデッキの候補に出すのは、ここで数えたデッキである。
+  console.log(`候補に出る学習のデッキは ${learnedDecks(bytes)?.length ?? 0} 個`);
 } catch (error) {
   const { engine, policy } = botBuild();
   console.error(`読めない: ${error instanceof Error ? error.message : String(error)}`);

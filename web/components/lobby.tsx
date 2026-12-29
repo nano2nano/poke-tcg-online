@@ -15,15 +15,18 @@ import { savedDecksQuery, useSavedDecks } from "../lib/deck.js";
 import {
   botListQuery,
   claim,
+  botDeckRequest,
   deckRequest,
   leaveQueue,
   liveSeatOf,
   newSeedShare,
   rememberDeckChoice,
+  resolveBotDeckChoice,
   resolveDeckChoice,
   shareFor,
   storedDeckChoice,
   withShare,
+  type BotDeckChoice,
   type DeckChoice,
   type JoinOutcome,
   type SeedShare,
@@ -76,13 +79,14 @@ export function Lobby({
   const botNames = bots.data?.bots ?? [];
   const [bot, setBot] = useState<string | null>(null);
   const chosenBot = bot ?? botNames[0] ?? "";
+  const learnedDecks = bots.data?.decks[chosenBot] ?? [];
 
   const saved = useSavedDecks();
   const savedDecks = saved.decks.data ?? [];
   const [picked, setPicked] = useState<DeckChoice | null>(storedDeckChoice);
   const choice = resolveDeckChoice(picked, savedDecks);
-  const [botPicked, setBotPicked] = useState<DeckChoice | null>(null);
-  const botChoice = resolveDeckChoice(botPicked, savedDecks);
+  const [botPicked, setBotPicked] = useState<BotDeckChoice | null>(null);
+  const botChoice = resolveBotDeckChoice(botPicked, savedDecks, learnedDecks);
   const chosenSaved = savedDecks.find(({ deckId }) => `saved:${deckId}` === choice) ?? null;
   const botSaved = savedDecks.find(({ deckId }) => `saved:${deckId}` === botChoice) ?? null;
   const choose = (next: DeckChoice) => {
@@ -157,14 +161,19 @@ export function Lobby({
    * 送るデッキ。保存したデッキを選んでいたか何も選んでいなければ、保存したデッキの一覧が届いてから選ぶ。
    * 届く前の一覧で選ぶと、選んだつもりのないデッキで入る。
    */
-  const deckToSend = async (chosen: DeckChoice | null) => {
+  const savedToSend = async () => {
     const { playerId } = await ensureAccount();
-    if (chosen === "sample") return deckRequest(chosen, []);
     // 読めなければ、画面に出ているデッキで入る。画面も、一覧が無いものとしてデッキを選んでいる。
-    const list = await queryClient
-      .ensureQueryData(savedDecksQuery(queryClient, playerId))
-      .catch(() => []);
-    return deckRequest(resolveDeckChoice(chosen, list), list);
+    return queryClient.ensureQueryData(savedDecksQuery(queryClient, playerId)).catch(() => []);
+  };
+  const deckToSend = async () => {
+    if (picked === "sample") return deckRequest(picked, []);
+    const list = await savedToSend();
+    return deckRequest(resolveDeckChoice(picked, list), list);
+  };
+  const botDeckToSend = async () => {
+    const list = await savedToSend();
+    return botDeckRequest(resolveBotDeckChoice(botPicked, list, learnedDecks), list, learnedDecks);
   };
 
   const run = (task: (mine: object) => Promise<void>) => {
@@ -240,7 +249,7 @@ export function Lobby({
 
   const join = async (mine: object) => {
     setStatus("デッキを送っています");
-    const deck = await deckToSend(picked);
+    const deck = await deckToSend();
     const share = await newSeedShare();
     const request = await common(share);
     const roomCode = roomNow.current.trim();
@@ -332,7 +341,7 @@ export function Lobby({
 
   const joinBot = async () => {
     setStatus("AI との対戦を用意しています");
-    const [deck, botDeck] = await Promise.all([deckToSend(picked), deckToSend(botPicked)]);
+    const [deck, botDeck] = await Promise.all([deckToSend(), botDeckToSend()]);
     const share = await newSeedShare();
     const request = await common(share);
     const outcome = await send(
@@ -455,7 +464,10 @@ export function Lobby({
 
         <section id="bot-join" className="panel">
           <h2>AI と対戦する</h2>
-          <p className="note">AI と、上で選んだデッキで指します。レーティングは動きません。</p>
+          <p className="note">
+            AI と、上で選んだデッキで指します。AI のデッキは、選ばなければその AI
+            が学習で使ったデッキです。レーティングは動きません。
+          </p>
           <div className="fields">
             <label>
               AI
@@ -472,9 +484,9 @@ export function Lobby({
               <select
                 id="bot-deck"
                 value={botChoice}
-                onChange={(event) => setBotPicked(event.target.value as DeckChoice)}
+                onChange={(event) => setBotPicked(event.target.value as BotDeckChoice)}
               >
-                <DeckOptions saved={savedDecks} />
+                <DeckOptions saved={savedDecks} learned={learnedDecks.length} />
               </select>
             </label>
           </div>
