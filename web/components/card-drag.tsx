@@ -34,6 +34,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import type { CardId } from "../../src/engine.js";
 import type { DropPlan, DropSpot } from "../lib/card-drops.js";
 
 /** 盤面へ落として指す手。 */
@@ -52,7 +53,7 @@ interface Held {
 /** タッチで押して選んだ手札のカード。 */
 interface Picked {
   defId: string;
-  instanceId: string;
+  cardId: CardId;
 }
 
 /** 押された要素から、手札のカードと落とす先を引く表。外された要素は引かれないので消さない。 */
@@ -255,7 +256,7 @@ function tap(
   }
   const card = closestMarked(event, grips);
   if (card !== null) {
-    if (picked?.instanceId === card.instanceId) {
+    if (picked?.cardId === card.cardId) {
       setPicked(null);
       return;
     }
@@ -305,14 +306,14 @@ function defIdOf(data: unknown): string | null {
 /** 手札のカードをつかめるようにする。指せる手に出てこないカードはつかませない。 */
 export function useCardGrip(
   defId: string,
-  instanceId: string,
+  cardId: CardId,
 ): { attach: (element: Element | null) => void; grippable: boolean; picked: boolean } {
   const state = use(CardDrag);
   const grippable = state?.plan.has(defId) === true;
-  const { ref } = useDraggable({ id: `card ${instanceId}`, data: { defId }, disabled: !grippable });
-  const mark = useMemo(() => ({ defId, instanceId }), [defId, instanceId]);
+  const { ref } = useDraggable({ id: `card ${cardId}`, data: { defId }, disabled: !grippable });
+  const mark = useMemo(() => ({ defId, cardId }), [defId, cardId]);
   const attach = useMarked(ref, state?.marks.grips, mark);
-  return { attach, grippable, picked: state?.picked?.instanceId === instanceId };
+  return { attach, grippable, picked: state?.picked?.cardId === cardId };
 }
 
 /** dnd-kit の ref に渡しつつ、押された要素から引けるように `marked` へ載せる。 */

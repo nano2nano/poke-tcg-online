@@ -1,7 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef } from "react";
 import type { Player } from "../../src/engine.js";
-import { noticesToShow, seatDisplayName, watchEndText, watchTurnText } from "../lib/describe.js";
+import {
+  noticesToShow,
+  seatDisplayName,
+  toMoveOf,
+  watchEndText,
+  watchTurnText,
+} from "../lib/describe.js";
 import { appendToLog, type LogEntry } from "../lib/event-log.js";
 import { useWatch } from "../lib/use-watch.js";
 import {
@@ -60,7 +66,7 @@ export function WatchTable({ token }: { token: string }) {
     [frame],
   );
 
-  const turnText = endText ?? (frame == null ? "" : watchTurnText(frame.toMove, who));
+  const turnText = endText ?? (frame == null ? "" : watchTurnText(toMoveOf(frame.view), who));
 
   return (
     <>
@@ -92,17 +98,16 @@ export function WatchTable({ token }: { token: string }) {
         </div>
         <Board
           name="watch"
-          near={frame?.sides[0] ?? null}
-          far={frame?.sides[1] ?? null}
-          stadium={frame?.stadium ?? null}
-          // 戻ったときや何手も飛んだときは、切ったのがいま描く局面へ来るあいだとは限らない。
-          shuffled={
-            stepped ? (frame?.shuffled.map((player) => (player === 0 ? "near" : "far")) ?? []) : []
-          }
+          view={frame?.view ?? null}
+          near={0}
+          // 戻ったときや何手も飛んだときは、届いたイベントが前に描いた局面からの続きではない。
+          {...(stepped && frame !== null ? { events: frame.events } : {})}
         >
           <SeatSide state={state} frame={frame} player={1} aimed={aimed} />
           <div id="watch-stadium" className="board-center">
-            {frame !== null && <Stadium stadium={frame.stadium} />}
+            {frame !== null && (
+              <Stadium stadium={frame.view.stadium} half={frame.view.stadiumHalf} />
+            )}
           </div>
           <SeatSide state={state} frame={frame} player={0} aimed={aimed} />
         </Board>
@@ -213,7 +218,7 @@ function SeatSide({
     seat === undefined
       ? `座席 ${player}`
       : `${seat.displayName}（${seat.rating === null ? "AI" : seat.rating}）`;
-  const side = frame?.sides[player] ?? null;
+  const side = frame?.view.players[player] ?? null;
   return (
     <div className="board-side">
       <h2 id={`watch-name-${player}`}>

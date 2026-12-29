@@ -11,31 +11,25 @@ import {
   requireSecret,
 } from "../lib/account.js";
 import { messageOf, postJson } from "../lib/api.js";
-import { useCardData } from "../lib/cards.js";
 import { savedDecksQuery, useSavedDecks } from "../lib/deck.js";
 import {
   botListQuery,
   claim,
-  defaultBotName,
   deckRequest,
-  isListed,
   leaveQueue,
   liveSeatOf,
   newSeedShare,
-  presetName,
   rememberDeckChoice,
-  resolveBotDeckChoice,
   resolveDeckChoice,
   shareFor,
   storedDeckChoice,
   withShare,
   type DeckChoice,
-  type DeckPreset,
   type JoinOutcome,
   type SeedShare,
 } from "../lib/join.js";
 import type { StoredSeat } from "../lib/seat.js";
-import { BotDeckOptions, savedDeckLabel, UnplayableNote, UntrainedDeckNote } from "./bot-deck.js";
+import { DeckOptions, UnplayableNote } from "./deck-options.js";
 
 /** 覚えておくシェアの数。押すたびに増えるので、古いものから捨てる。 */
 const SHARES_KEPT = 8;
@@ -58,7 +52,6 @@ export function Lobby({
   onResume: (seated: StoredSeat) => void;
 }) {
   const queryClient = useQueryClient();
-  const { table } = useCardData();
   const [status, setStatus] = useState(initialStatus);
   const [room, setRoom] = useState("");
   /** 送る時点のルームコード。名前と同じく、押してから送るまでに直した分も送る。 */
@@ -81,17 +74,15 @@ export function Lobby({
 
   const bots = useQuery(botListQuery);
   const botNames = bots.data?.bots ?? [];
-  const decks = bots.data?.decks ?? [];
-  const deckName = (deck: DeckPreset) => presetName(deck, table);
   const [bot, setBot] = useState<string | null>(null);
-  const chosenBot = bot ?? defaultBotName(botNames);
+  const chosenBot = bot ?? botNames[0] ?? "";
 
   const saved = useSavedDecks();
   const savedDecks = saved.decks.data ?? [];
   const [picked, setPicked] = useState<DeckChoice | null>(storedDeckChoice);
-  const choice = resolveDeckChoice(picked, savedDecks, decks);
+  const choice = resolveDeckChoice(picked, savedDecks);
   const [botPicked, setBotPicked] = useState<DeckChoice | null>(null);
-  const botChoice = resolveBotDeckChoice(botPicked, savedDecks, decks);
+  const botChoice = resolveDeckChoice(botPicked, savedDecks);
   const chosenSaved = savedDecks.find(({ deckId }) => `saved:${deckId}` === choice) ?? null;
   const botSaved = savedDecks.find(({ deckId }) => `saved:${deckId}` === botChoice) ?? null;
   const choose = (next: DeckChoice) => {
@@ -166,20 +157,14 @@ export function Lobby({
    * 送るデッキ。保存したデッキを選んでいたか何も選んでいなければ、保存したデッキの一覧が届いてから選ぶ。
    * 届く前の一覧で選ぶと、選んだつもりのないデッキで入る。
    */
-  const deckToSend = async (chosen: DeckChoice | null, resolve: typeof resolveDeckChoice) => {
+  const deckToSend = async (chosen: DeckChoice | null) => {
     const { playerId } = await ensureAccount();
-    const presets = await queryClient.ensureQueryData(botListQuery).then(
-      (answer) => answer.decks,
-      () => [],
-    );
-    if (chosen !== null && isListed(chosen, [], presets)) {
-      return deckRequest(chosen, []);
-    }
+    if (chosen === "sample") return deckRequest(chosen, []);
     // 読めなければ、画面に出ているデッキで入る。画面も、一覧が無いものとしてデッキを選んでいる。
     const list = await queryClient
       .ensureQueryData(savedDecksQuery(queryClient, playerId))
       .catch(() => []);
-    return deckRequest(resolve(chosen, list, presets), list);
+    return deckRequest(resolveDeckChoice(chosen, list), list);
   };
 
   const run = (task: (mine: object) => Promise<void>) => {
@@ -255,13 +240,13 @@ export function Lobby({
 
   const join = async (mine: object) => {
     setStatus("デッキを送っています");
-    const deck = await deckToSend(picked, resolveDeckChoice);
+    const deck = await deckToSend(picked);
     const share = await newSeedShare();
     const request = await common(share);
     const roomCode = roomNow.current.trim();
     const outcome = await send(
       "/api/join",
-      { ...request, ...deck, ...(roomCode === "" ? {} : { roomCode }) },
+      { ...request, deck, ...(roomCode === "" ? {} : { roomCode }) },
       share,
     );
     if (outcome === null) return;
@@ -347,20 +332,12 @@ export function Lobby({
 
   const joinBot = async () => {
     setStatus("AI との対戦を用意しています");
-    const [deck, botDeck] = await Promise.all([
-      deckToSend(picked, resolveDeckChoice),
-      deckToSend(botPicked, resolveBotDeckChoice),
-    ]);
+    const [deck, botDeck] = await Promise.all([deckToSend(picked), deckToSend(botPicked)]);
     const share = await newSeedShare();
     const request = await common(share);
     const outcome = await send(
       "/api/join-bot",
-      {
-        ...request,
-        bot: chosenBot,
-        botDeck: "deck" in botDeck ? botDeck.deck : botDeck.deckPreset,
-        ...deck,
-      },
+      { ...request, bot: chosenBot, botDeck, deck },
       share,
     );
     if (outcome === null) return;
@@ -369,11 +346,7 @@ export function Lobby({
     if ("seat" in outcome) onSeated(withShare(outcome.seat, share?.share));
   };
 
-  const botStatus = bots.isError
-    ? `AI の一覧を読めませんでした: ${messageOf(bots.error)}`
-    : bots.isSuccess && botNames.length === 0
-      ? "サーバに AI が置かれていません（README の「AI と対戦する」）。"
-      : "";
+  const botStatus = bots.isError ? `AI の一覧を読めませんでした: ${messageOf(bots.error)}` : "";
 
   const unplayable = chosenSaved !== null && chosenSaved.errors.length > 0;
   return (
@@ -427,23 +400,7 @@ export function Lobby({
               value={choice}
               onChange={(event) => choose(event.target.value as DeckChoice)}
             >
-              {savedDecks.length > 0 && (
-                <optgroup label="保存したデッキ">
-                  {savedDecks.map((deck) => (
-                    <option key={deck.deckId} value={`saved:${deck.deckId}`}>
-                      {savedDeckLabel(deck)}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label="用意されたデッキ">
-                <option value="sample">サンプルデッキ</option>
-                {decks.map((deck) => (
-                  <option key={deck.label} value={`preset:${deck.label}`}>
-                    {deckName(deck)}
-                  </option>
-                ))}
-              </optgroup>
+              <DeckOptions saved={savedDecks} />
             </select>
           </label>
         </div>
@@ -498,14 +455,12 @@ export function Lobby({
 
         <section id="bot-join" className="panel">
           <h2>AI と対戦する</h2>
-          <p className="note">
-            学習した AI と、上で選んだデッキで指します。レーティングは動きません。
-          </p>
+          <p className="note">AI と、上で選んだデッキで指します。レーティングは動きません。</p>
           <div className="fields">
             <label>
               AI
               <select id="bot" value={chosenBot} onChange={(event) => setBot(event.target.value)}>
-                {botNames.map(({ name: botName }) => (
+                {botNames.map((botName) => (
                   <option key={botName} value={botName}>
                     {botName}
                   </option>
@@ -519,14 +474,13 @@ export function Lobby({
                 value={botChoice}
                 onChange={(event) => setBotPicked(event.target.value as DeckChoice)}
               >
-                <BotDeckOptions presets={decks} saved={savedDecks} presetName={deckName} />
+                <DeckOptions saved={savedDecks} />
               </select>
             </label>
           </div>
-          {/* 表が届くまでは、選んでいなくてもサンプルデッキを指している。 */}
-          {bots.isSuccess && !botChoice.startsWith("preset:") && (
+          {botSaved !== null && botSaved.errors.length > 0 && (
             <p id="bot-deck-note" className="note">
-              <UntrainedDeckNote deck={botSaved} />
+              <UnplayableNote deck={botSaved} />
             </p>
           )}
           <div className="actions">

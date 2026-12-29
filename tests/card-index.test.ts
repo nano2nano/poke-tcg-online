@@ -7,10 +7,8 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { CardDef } from "../src/engine.js";
-import { loadGeneratedCards } from "../src/engine.js";
+import { catalog, type CardEntry } from "../src/engine.js";
 import { briefOf } from "../src/card-index.js";
-import { ensureCards } from "./helpers.js";
 
 /** キーの順に依らない比較用の文字列。 */
 function canonical(value: unknown): string {
@@ -24,9 +22,8 @@ function canonical(value: unknown): string {
 
 describe("カードの表", () => {
   it("収録のほかに表の値が違わない 2 枚は、カードとしても同じ中身である", () => {
-    ensureCards();
-    const groups = new Map<string, CardDef[]>();
-    for (const def of loadGeneratedCards()) {
+    const groups = new Map<string, CardEntry[]>();
+    for (const def of catalog().cards) {
       const { set: _set, number: _number, cardID: _cardID, ...shown } = briefOf(def);
       const key = canonical(shown);
       groups.set(key, [...(groups.get(key) ?? []), def]);

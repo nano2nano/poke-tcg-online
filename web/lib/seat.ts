@@ -128,7 +128,7 @@ async function verifyShuffle(
     shares[0] === null && shares[1] === null
       ? `seed:${ended.seedNonce}`
       : `seed:${ended.seedNonce}:${shares[0] ?? ""}:${shares[1] ?? ""}`;
-  if ((await sha256Hex(input)).slice(0, 32) !== ended.seed) {
+  if ((await sha256Hex(input)) !== ended.seed) {
     problems.push("seed が開かれた値から導けません");
   }
   if (problems.length > 0) {

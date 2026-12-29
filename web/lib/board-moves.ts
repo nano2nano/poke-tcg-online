@@ -1,25 +1,35 @@
 /**
  * 局面が変わったときに、盤面のどのカードをどこからどこへ動かして見せるかを決める。
  *
- * 射影は山札・サイド・伏せた手札のカードの ID を持たないので、そこへ出入りしたカードは、前後の局面の
- * 枚数の増減から場所を決める。決まらないときは動かさない。違う場所から動かすと、起きたことを取り違えさせる。
+ * カードの動きはイベントが運ぶ。カードの番号は手札か公開の場所に入るたびに振り直されるので、
+ * 前の番号と新しい番号の対もここで拾い、盤面が同じ 1 枚として動かせるようにする。
  */
 
-import type { CardInstance, PlayerEvent, Player, SpectatorView } from "../../src/engine.js";
-import type { Side } from "./describe.js";
+import type {
+  CardId,
+  Place as EnginePlace,
+  Player,
+  PlayerEvent,
+  Transfer,
+  View,
+} from "../../src/engine.js";
+import { opponentOf } from "./describe.js";
 
 export type BoardSide = "near" | "far";
 
-export interface BoardSides {
-  near: Side | null;
-  far: Side | null;
-  stadium: SpectatorView["stadium"];
+/** 盤面に描く局面と、手前に座る座席。 */
+export interface BoardShot {
+  view: View | null;
+  near: Player;
 }
 
-/** カードを 1 枚ずつは描かない場所。山札、サイド、伏せた手札と、上の 1 枚だけを描くトラッシュとロストゾーン。 */
+/**
+ * カードを 1 枚ずつは描かない場所。山札、サイド、伏せた手札と、上の 1 枚だけを描くトラッシュとロストゾーン、
+ * それに使っている途中のトレーナーズを置く盤面の真ん中。
+ */
 export interface Place {
   side: BoardSide;
-  zone: "deck" | "prizes" | "hand" | "discard" | "lost";
+  zone: "deck" | "prizes" | "hand" | "discard" | "lost" | "play";
 }
 
 /** `order` は、同じ場所から（へ）この局面で動く何枚目か。少しずつずらして動かし、枚数を見せる。 */
@@ -30,12 +40,14 @@ export interface Move {
 
 export interface BoardMoves {
   /** 前の局面で描いていなかったカードが、どこから来たか。 */
-  arrivals: ReadonlyMap<string, Move>;
+  arrivals: ReadonlyMap<CardId, Move>;
   /** 前の局面で描いていたカードが、どこへ行ったか。 */
-  departures: ReadonlyMap<string, Move>;
+  departures: ReadonlyMap<CardId, Move>;
   /** 伏せた手札で、この局面に引いたカードの位置（何枚目から）と来た場所。 */
   backs: Partial<Record<BoardSide, { from: number; zone: "deck" | "prizes" }>>;
   shuffled: readonly BoardSide[];
+  /** 前の局面でも今の局面でも描いているカードの、今の番号から前の番号。 */
+  renumbered: ReadonlyMap<CardId, CardId>;
 }
 
 export const NO_MOVES: BoardMoves = {
@@ -43,179 +55,132 @@ export const NO_MOVES: BoardMoves = {
   departures: new Map(),
   backs: {},
   shuffled: [],
+  renumbered: new Map(),
 };
 
-/** 山札を切った座席。同じ局面で 2 度切っても 1 度にする。 */
-export function shuffledDecks(events: readonly PlayerEvent[]): Player[] {
-  const players = events.flatMap((event) => (event.kind === "deck-shuffled" ? [event.player] : []));
-  return [...new Set(players)];
+const ZONES: Partial<Record<EnginePlace, Place["zone"]>> = {
+  deck: "deck",
+  hand: "hand",
+  prizes: "prizes",
+  prizesUp: "prizes",
+  discard: "discard",
+  lost: "lost",
+  using: "play",
+};
+
+/** 盤面に 1 枚ずつ描くカード。山は上の 1 枚、ポケモンは重なりのいちばん上とついているカードだけを描く。 */
+function drawnCards(view: View | null): Set<CardId> {
+  const drawn = new Set<CardId>();
+  if (view === null) return drawn;
+  for (const side of view.players) {
+    const shown = [
+      ...(side.hand ?? []),
+      ...side.discard.slice(-1),
+      ...side.lost.slice(-1),
+      ...side.prizesUp,
+      ...side.field.flatMap((pokemon) => [
+        ...(pokemon.stack?.slice(-1) ?? []),
+        ...pokemon.attached,
+      ]),
+    ];
+    for (const { card } of shown) drawn.add(card);
+  }
+  for (const card of [view.stadium, view.stadiumHalf]) {
+    if (card !== null) drawn.add(card.card);
+  }
+  return drawn;
 }
 
-type Pokemon = Extract<NonNullable<Side["active"]>, { inPlayId: string }>;
+function transfersOf(event: PlayerEvent): Transfer[] {
+  const fields = event as {
+    moved?: Transfer | Transfer[];
+    pair?: Transfer | null;
+    old?: Transfer[];
+  };
+  return [fields.moved, fields.pair, fields.old].flat().filter((each) => each != null);
+}
+
+/** 1 枚のカードがこの局面のあいだに通った道。途中で振り直された番号は、最初と最後だけを持つ。 */
+interface Path {
+  owner: Player;
+  was: CardId | null;
+  from: EnginePlace;
+  now: CardId | null;
+  to: EnginePlace;
+}
+
+function pathsOf(events: readonly PlayerEvent[]): Path[] {
+  const paths: Path[] = [];
+  const open = new Map<CardId, Path>();
+  for (const { owner, was, now, from, to } of events.flatMap(transfersOf)) {
+    let path = was === null ? undefined : open.get(was);
+    if (path === undefined) {
+      path = { owner, was, from, now, to };
+      paths.push(path);
+    } else {
+      open.delete(was!);
+      path.now = now;
+      path.to = to;
+    }
+    if (now !== null) open.set(now, path);
+  }
+  return paths;
+}
 
 /**
- * 射影に ID が載っているカードの場所。ポケモンの重なりの下のカードも、場に数える。`drawn` は盤面に 1 枚ずつ
- * 描くカードで、山は上の 1 枚、ポケモンは重なりのいちばん上とついているカードだけを描く。
+ * `events` は `before` から `after` へ来るあいだに起きたこと。見る人に見せない動き（相手が引いたカードなど）は
+ * 番号を持たないので、動いた枚数と場所だけを使う。
  */
-interface Seen {
-  side: BoardSide | null;
-  zone: "hand" | "field" | "discard" | "lost" | "stadium";
-  drawn: boolean;
-}
-
-const SIDES = ["near", "far"] as const;
-
-function pokemonOf(side: Side): Pokemon[] {
-  return [side.active, ...side.bench].filter(
-    (each): each is Pokemon => each !== null && "inPlayId" in each,
-  );
-}
-
-function stadiumCards(stadium: SpectatorView["stadium"]): CardInstance[] {
-  if (stadium === null) return [];
-  return "instanceId" in stadium ? [stadium] : [stadium.left, stadium.right];
-}
-
-function seenPlaces(sides: BoardSides): Map<string, Seen> {
-  const seen = new Map<string, Seen>();
-  const put = (cards: readonly CardInstance[], place: Omit<Seen, "drawn">, drawn = true) => {
-    for (const card of cards) seen.set(card.instanceId, { ...place, drawn });
-  };
-  for (const name of SIDES) {
-    const side = sides[name];
-    if (side === null) continue;
-    if ("hand" in side) put(side.hand, { side: name, zone: "hand" });
-    for (const [pile, zone] of [
-      [side.discard, "discard"],
-      [side.lostZone, "lost"],
-    ] as const) {
-      put(pile.slice(0, -1), { side: name, zone }, false);
-      put(pile.slice(-1), { side: name, zone });
-    }
-    for (const pokemon of pokemonOf(side)) {
-      put(pokemon.stack.slice(0, -1), { side: name, zone: "field" }, false);
-      put([...pokemon.stack.slice(-1), ...pokemon.attached], { side: name, zone: "field" });
-    }
-  }
-  put(stadiumCards(sides.stadium), { side: null, zone: "stadium" });
-  return seen;
-}
-
-/** 上の 1 枚だけを描く山。 */
-const isPile = (seen: Seen | undefined): seen is Seen & { zone: "discard" | "lost" } =>
-  seen?.zone === "discard" || seen?.zone === "lost";
-
-/** 山の上に別のカードが載ったり、上のカードが外れて出てきたりしただけなら、カードは動いていない。 */
-const samePlace = (a: Seen, b: Seen) => a.side === b.side && a.zone === b.zone;
-
-const drawnIds = (seen: Map<string, Seen>) =>
-  new Set([...seen].flatMap(([id, place]) => (place.drawn ? [id] : [])));
-
-export function handCount(side: Side): number {
-  return "hand" in side ? side.hand.length : side.handCount;
-}
-
-interface Counts {
-  deck: number;
-  prizes: number;
-  /** 中身が見える手札は、カードの ID で追えるので 0 にする。 */
-  hiddenHand: number;
-}
-
 export function boardMoves(
-  before: BoardSides,
-  after: BoardSides,
-  shuffled: readonly BoardSide[],
+  before: BoardShot,
+  after: BoardShot,
+  events: readonly PlayerEvent[],
 ): BoardMoves {
-  const [seenBefore, seenAfter] = [seenPlaces(before), seenPlaces(after)];
-  const [was, now] = [drawnIds(seenBefore), drawnIds(seenAfter)];
+  const [was, now] = [drawnCards(before.view), drawnCards(after.view)];
+  const sideOf = (player: Player): BoardSide => (player === after.near ? "near" : "far");
   const counted = new Map<string, number>();
-  const move = (direction: string, place: Place): Move => {
-    const key = `${direction} ${place.side} ${place.zone}`;
+  const move = (direction: string, side: BoardSide, zone: Place["zone"]): Move => {
+    const key = `${direction} ${side} ${zone}`;
     const order = counted.get(key) ?? 0;
     counted.set(key, order + 1);
-    return { place, order };
+    return { place: { side, zone }, order };
   };
-  const changes: Partial<Record<BoardSide, Counts>> = {};
-  for (const name of SIDES) {
-    const [from, to] = [before[name], after[name]];
-    if (from === null || to === null) continue;
-    changes[name] = {
-      deck: to.deckCount - from.deckCount,
-      prizes: to.prizeCount - from.prizeCount,
-      hiddenHand: "hand" in to ? 0 : to.handCount - handCount(from),
-    };
-  }
 
-  const departures = new Map<string, Move>();
-  for (const id of was) {
-    if (now.has(id)) continue;
-    const at = seenAfter.get(id);
-    const from = seenBefore.get(id)!;
-    let place: Place | null = null;
-    if (isPile(at)) {
-      if (!samePlace(at, from) && at.side !== null) place = { side: at.side, zone: at.zone };
-    } else if (at === undefined && from.side !== null && changes[from.side] !== undefined) {
-      const counts = changes[from.side]!;
-      const into = [
-        counts.prizes > 0 && ("prizes" as const),
-        counts.deck > 0 && ("deck" as const),
-        counts.hiddenHand > 0 && ("hand" as const),
-      ].filter((each) => each !== false);
-      // 山札を切った側では、手札を山札へもどして同じ枚数を引くと、山札の枚数が変わらない。
-      // 見えている手札のカードが見えなくなる先は、山札のほかにはサイドしかない。
-      const refilled = into.length === 0 && from.zone === "hand" && shuffled.includes(from.side);
-      const zone = into.length === 1 ? into[0]! : refilled ? "deck" : null;
-      if (zone !== null) place = { side: from.side, zone };
+  const arrivals = new Map<CardId, Move>();
+  const departures = new Map<CardId, Move>();
+  const renumbered = new Map<CardId, CardId>();
+  const drawnBacks = new Map<string, number>();
+  for (const path of pathsOf(events)) {
+    const side = sideOf(path.owner);
+    const left = path.was !== null && was.has(path.was);
+    const came = path.now !== null && now.has(path.now);
+    const [from, to] = [ZONES[path.from], ZONES[path.to]];
+    if (left && came) {
+      if (path.was !== path.now) renumbered.set(path.now!, path.was!);
+    } else if (left) {
+      if (to !== undefined) departures.set(path.was!, move("to", side, to));
+    } else if (came) {
+      if (from !== undefined) arrivals.set(path.now!, move("from", side, from));
+    } else if (path.now === null && to === "hand" && (from === "deck" || from === "prizes")) {
+      const key = `${side} ${from}`;
+      drawnBacks.set(key, (drawnBacks.get(key) ?? 0) + 1);
     }
-    if (place !== null) departures.set(id, move("to", place));
-  }
-
-  const intoDeck = new Set(
-    [...departures.values()].flatMap(({ place }) => (place.zone === "deck" ? [place.side] : [])),
-  );
-  /** 見えていなかったカードが、その側のどこから出てきうるか。 */
-  const sources: Partial<Record<BoardSide, Place["zone"][]>> = {};
-  for (const name of SIDES) {
-    const counts = changes[name];
-    if (counts === undefined) continue;
-    sources[name] = [
-      counts.prizes < 0 && ("prizes" as const),
-      (counts.deck < 0 || intoDeck.has(name)) && ("deck" as const),
-      counts.hiddenHand < 0 && ("hand" as const),
-    ].filter((each) => each !== false);
-  }
-  // スタジアムはどちらの側にも置かれないので、伏せた手札からだけ出せた側が片方だけのときに限る。
-  const stadiumFrom = SIDES.filter((name) => sources[name]?.join() === "hand");
-
-  const arrivals = new Map<string, Move>();
-  for (const id of now) {
-    if (was.has(id)) continue;
-    const at = seenAfter.get(id)!;
-    const from = seenBefore.get(id);
-    let place: Place | null = null;
-    if (isPile(from)) {
-      if (!samePlace(at, from) && from.side !== null) place = { side: from.side, zone: from.zone };
-    } else if (from === undefined && at.side === null) {
-      if (stadiumFrom.length === 1) place = { side: stadiumFrom[0]!, zone: "hand" };
-    } else if (from === undefined && at.side !== null) {
-      const out = sources[at.side] ?? [];
-      if (out.length === 1) place = { side: at.side, zone: out[0]! };
-    }
-    if (place !== null) arrivals.set(id, move("from", place));
   }
 
   const backs: BoardMoves["backs"] = {};
-  for (const name of SIDES) {
-    const [to, counts] = [after[name], changes[name]];
-    if (to === null || counts === undefined || counts.hiddenHand <= 0) continue;
-    if (counts.prizes < 0 === counts.deck < 0) continue;
-    // 手札から出したカードがあると、手札の増えた数は引いた数より少ない。減った山札かサイドの数だけ動かす。
-    const drawn = -(counts.prizes < 0 ? counts.prizes : counts.deck);
-    backs[name] = {
-      from: Math.max(handCount(to) - drawn, 0),
-      zone: counts.prizes < 0 ? "prizes" : "deck",
-    };
+  for (const [key, drawn] of drawnBacks) {
+    const [side, zone] = key.split(" ") as [BoardSide, "deck" | "prizes"];
+    // 山札からもサイドからも引いた局面では、伏せた手札のどれがどちらから来たかを描き分けない。
+    if (backs[side] !== undefined) {
+      delete backs[side];
+      continue;
+    }
+    const hand = after.view?.players[side === "near" ? after.near : opponentOf(after.near)];
+    backs[side] = { from: Math.max((hand?.handCount ?? 0) - drawn, 0), zone };
   }
-  return { arrivals, departures, backs, shuffled };
+
+  const shuffled = new Set(
+    events.flatMap((event) => (event.type === "deckShuffled" ? [sideOf(event.player)] : [])),
+  );
+  return { arrivals, departures, backs, shuffled: [...shuffled], renumbered };
 }

@@ -1,0 +1,31 @@
+[package]
+name = "ptcg-wasm"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Rust 版ルールエンジンを、対戦サーバから JSON で呼ぶための WASM の層"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ptcg-core = { path = "../engine-rust/crates/core" }
+ptcg-cards = { path = "../engine-rust/crates/cards" }
+ptcg-data = { path = "../engine-rust/crates/data" }
+ptcg-play = { path = "../agent/crates/play" }
+serde_json = "1"
+wasm-bindgen = "=0.2.130"
+
+# AI（ptcg-play）はエンジンを git の URL で引く。同じエンジンが 2 つ入らないよう、submodule のものへ向ける。
+[patch."https://github.com/nano2nano/poke-tcg-engine-rust"]
+ptcg-core = { path = "../engine-rust/crates/core" }
+ptcg-cards = { path = "../engine-rust/crates/cards" }
+ptcg-data = { path = "../engine-rust/crates/data" }
+ptcg-hand = { path = "../engine-rust/crates/hand" }
+
+[profile.release]
+# Workers のバンドルの上限に収めるため、速さより大きさを取る。
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

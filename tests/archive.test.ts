@@ -13,7 +13,7 @@ import { AccountStore, INITIAL_RATING, K_FACTOR } from "../src/accounts.js";
 import { MatchArchive, objectKey } from "../src/archive.js";
 import { toRecord, type MatchRecord } from "../src/log.js";
 import { concede } from "../src/match.js";
-import { ensureCards, newMatch, playToEnd } from "./helpers.js";
+import { newMatch, playToEnd } from "./helpers.js";
 import { startStorage } from "./worker.js";
 
 let storage: Awaited<ReturnType<typeof startStorage>>;
@@ -26,7 +26,6 @@ beforeAll(async () => {
   storage = await startStorage();
   db = storage.db;
   bucket = storage.archive;
-  ensureCards();
   const played = playToEnd(newMatch("archive"), 7).match;
   if (played.result === null) concede(played, 1, 1);
   base = toRecord(played);

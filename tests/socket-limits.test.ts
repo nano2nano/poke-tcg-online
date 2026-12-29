@@ -13,14 +13,13 @@ import type { AccountStore } from "../src/accounts.js";
 import type { DeckStore } from "../src/decks.js";
 import type { MatchArchive } from "../src/archive.js";
 import type { Player } from "../src/engine.js";
-import { concede, toMove } from "../src/match.js";
-import { ensureCards, legalDecks, newMatch } from "./helpers.js";
+import { concede } from "../src/match.js";
+import { legalDecks, newMatch, toMove } from "./helpers.js";
 
 let worker: TestWorker;
 let base: string;
 
 beforeAll(async () => {
-  ensureCards();
   worker = await startWorker({ ACCOUNT_BURST: "0" });
   base = worker.host;
 });

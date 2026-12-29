@@ -9,11 +9,10 @@ import type { AccountStore } from "../src/accounts.js";
 import type { DeckStore } from "../src/decks.js";
 import type { MatchArchive } from "../src/archive.js";
 import { concede } from "../src/match.js";
-import { ensureCards, newMatch } from "./helpers.js";
+import { newMatch } from "./helpers.js";
 
 describe("/api/status", () => {
   it("決着を R2 へ置き終わるまで答えない", async () => {
-    ensureCards();
     let settle: () => void = () => {};
     const settling = new Promise<void>((resolve) => (settle = resolve));
     const app = createApp({

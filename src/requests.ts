@@ -11,7 +11,7 @@
  */
 
 import { z } from "zod";
-import type { DeckList } from "./engine.js";
+import type { DeckList } from "./deck.js";
 import type { JoinRequest } from "./lobby.js";
 import { SEED_SHARE_PATTERN } from "./fingerprint.js";
 import { DECK_SIZE } from "./deck.js";
@@ -20,16 +20,6 @@ import { DECK_SIZE } from "./deck.js";
 export const deckListSchema = z.object({
   cards: z.array(z.string()),
 }) satisfies z.ZodType<DeckList>;
-
-/**
- * 自分のデッキの渡し方。組んだもの（`deck`）か、AI と同じ表のデッキ（`deckPreset`、7.3 節）の
- * どちらか一方で渡す。表のデッキはここでは引かず、`deck` へ直すのは答える側である。
- */
-const deckSource = { deck: deckListSchema.optional(), deckPreset: z.string().optional() };
-
-function oneDeckSource(body: { deck?: unknown; deckPreset?: unknown }): boolean {
-  return (body.deck === undefined) !== (body.deckPreset === undefined);
-}
 
 /**
  * 相手をさがす要求。
@@ -41,45 +31,37 @@ function oneDeckSource(body: { deck?: unknown; deckPreset?: unknown }): boolean 
 export const joinRequestSchema = z
   .object({
     secret: z.string(),
-    ...deckSource,
+    deck: deckListSchema,
     displayName: z.string().optional(),
     roomCode: z.string().optional(),
     seedShareCommit: z.string().regex(SEED_SHARE_PATTERN).optional(),
   })
-  .refine(oneDeckSource)
-  .transform((body): Omit<JoinRequest, "deck"> & { deck?: DeckList; deckPreset?: string } => ({
+  .transform((body): JoinRequest => ({
     secret: body.secret,
-    ...(body.deck === undefined ? {} : { deck: body.deck }),
-    ...(body.deckPreset === undefined ? {} : { deckPreset: body.deckPreset }),
+    deck: body.deck,
     ...(body.displayName === undefined ? {} : { displayName: body.displayName }),
     ...(body.roomCode === undefined ? {} : { roomCode: body.roomCode }),
     ...(body.seedShareCommit === undefined ? {} : { seedShareCommit: body.seedShareCommit }),
   }));
 
 /** AI と対戦する要求（7.3 節）。 */
-export const joinBotRequestSchema = z
-  .object({
-    secret: z.string(),
-    bot: z.string(),
-    botDeck: z.union([z.string(), deckListSchema]),
-    ...deckSource,
-    displayName: z.string().optional(),
-    seedShareCommit: z.string().regex(SEED_SHARE_PATTERN).optional(),
-  })
-  .refine(oneDeckSource);
+export const joinBotRequestSchema = z.object({
+  secret: z.string(),
+  bot: z.string(),
+  botDeck: deckListSchema,
+  deck: deckListSchema,
+  displayName: z.string().optional(),
+  seedShareCommit: z.string().regex(SEED_SHARE_PATTERN).optional(),
+});
 
 /** 相手を待つのをやめる要求（7.1 節）。 */
 export const leaveRequestSchema = z.object({ ticket: z.string() });
 
-/**
- * AI どうしの対戦を立てる要求（7.4 節）。AI とデッキは座席 0、座席 1 の順に並べる。
- * デッキは AI と対戦する要求の `botDeck` と同じく、表のデッキの名前か組んだデッキである。
- */
-const watchDeckSchema = z.union([z.string(), deckListSchema]);
+/** AI どうしの対戦を立てる要求（7.4 節）。AI とデッキは座席 0、座席 1 の順に並べる。 */
 export const watchBotsRequestSchema = z.object({
   secret: z.string(),
   bots: z.tuple([z.string(), z.string()]),
-  decks: z.tuple([watchDeckSchema, watchDeckSchema]),
+  decks: z.tuple([deckListSchema, deckListSchema]),
 });
 
 /** 自分のものを読むだけの要求。シークレットを URL に載せないので本文で受ける（7.2 節）。 */

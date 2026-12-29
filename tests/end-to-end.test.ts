@@ -10,16 +10,14 @@ import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import { INITIAL_RATING } from "../src/accounts.js";
 import { objectKey } from "../src/archive.js";
-import { deckPresets } from "../src/bots.js";
 import { engineFingerprint } from "../src/fingerprint.js";
 import type { Seated } from "../src/lobby.js";
 import type { MatchRecord } from "../src/log.js";
 import type { ClientMessage, ServerMessage } from "../src/protocol.js";
-import { initialCardIds, inspectState } from "../src/engine-invariants.js";
 import { replay } from "../src/replay.js";
-import { ensureCards, legalDecks } from "./helpers.js";
-import { loadGeneratedCards, opponent } from "../src/engine.js";
-import { tossWinner } from "../src/match.js";
+import { legalDecks } from "./helpers.js";
+import { catalog } from "../src/engine.js";
+import { opponent, tossWinner } from "../src/match.js";
 import { sampleDeck } from "../src/sample-deck.js";
 import { startWorker, type TestWorker } from "./worker.js";
 
@@ -27,7 +25,6 @@ let worker: TestWorker;
 let base: string;
 
 beforeAll(async () => {
-  ensureCards();
   // ここで見たいのは速さの上限ではないので外しておく。上限そのものは下で見る。
   worker = await startWorker({ ACCOUNT_BURST: "0" });
   base = worker.host;
@@ -115,14 +112,24 @@ async function getJson(path: string): Promise<JsonBody> {
  * 2 つの座席が同時に指そうとすることは起きない。**
  * コイントスに勝ったら後攻を選ぶ。先攻を明示で渡して局を作る道も、再生まで通す。
  */
+/** 対戦準備のあいだに、自分の手の返事でないのに届いた、イベントの無い局面。相手が配置の手を指したことが伝わっている。 */
+const unsolicited: string[] = [];
+
 function seatClient(
   { seat, seatToken }: Seated,
   ended: (message: ServerMessage) => void,
 ): WebSocket {
   const socket = new WebSocket(`ws://${base}/ws?seatToken=${seatToken}`);
   opened.add(socket);
+  let awaiting = 0;
   socket.on("message", (raw) => {
     const message = JSON.parse((raw as Buffer).toString()) as ServerMessage;
+    if (message.t === "delta" || message.t === "reject") {
+      if (awaiting > 0) awaiting -= 1;
+      else if (message.t === "delta" && message.view.setup && message.events.length === 0) {
+        unsolicited.push(`座席${seat} 版${message.stateVersion}`);
+      }
+    }
     if (message.t === "ended") {
       ended(message);
       return;
@@ -139,15 +146,15 @@ function seatClient(
       stateVersion: message.stateVersion,
       move: legal[0]!,
     };
+    awaiting += 1;
     socket.send(JSON.stringify(move));
   });
   return socket;
 }
 
 describe("公式のデッキコード", () => {
-  /** 収録の欄は正規データの側にある。登録済みの定義（`getCardDef`）は持っていないことがある。 */
   function cardIdOf(defId: string): string | undefined {
-    return loadGeneratedCards().find((def) => def.defId === defId)?.prints[0]?.cardID;
+    return catalog().cards.find((def) => def.defId === defId)?.prints[0]?.cardID;
   }
 
   it("カード ID で送ったデッキが、そのまま対戦に使える形で返る", async () => {
@@ -171,7 +178,7 @@ describe("公式のデッキコード", () => {
 
   it("エンジンに無いカードがあれば、取り込めたぶんと一緒に返し、ok にしない", async () => {
     const [defId] = sampleDeck().cards as [string];
-    const cardIds = loadGeneratedCards().flatMap((def) => def.prints.map((print) => print.cardID));
+    const cardIds = catalog().cards.flatMap((def) => def.prints.map((print) => print.cardID));
     const missing = String(Math.max(...cardIds.map(Number)) + 1);
 
     const outcome = await postJson("/api/deck/official", {
@@ -238,30 +245,6 @@ describe("入れなかった理由", () => {
     const body = (await response.json()) as JsonBody;
     expect(body.ok).toBe(false);
     expect((body.errors as string[]).length).toBeGreaterThan(0);
-  });
-
-  it("人の対戦にも表のデッキの名前で入れ、表に無い名前と、組んだデッキとの両方は断る", async () => {
-    const { secret } = await postJson("/api/account", { displayName: "表のデッキの人" });
-    const join = (body: JsonBody) =>
-      fetch(`http://${base}/api/join`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ secret, roomCode: `ひょう-${randomUUID()}`, ...body }),
-      });
-    const [preset] = deckPresets();
-
-    const unknown = await join({ deckPreset: "表に無いデッキ" });
-    expect(unknown.status).toBe(400);
-    expect(await unknown.json()).toMatchObject({
-      code: "unknown-preset",
-      errors: ["デッキの名前が表に無い"],
-    });
-    expect((await join({ deck: legalDecks()[0], deckPreset: preset!.label })).status).toBe(400);
-    expect((await join({})).status).toBe(400);
-
-    const joined = await join({ deckPreset: preset!.label });
-    expect(joined.status).toBe(200);
-    expect(((await joined.json()) as JsonBody).ok).toBe(true);
   });
 
   const malformedEndpoints = [
@@ -423,6 +406,7 @@ describe("マッチングから決着まで", () => {
     });
 
     await done;
+    expect(unsolicited).toEqual([]);
     expect((await getJson("/api/status")).liveMatches).toBe(idleCount);
     for (const ending of endings) {
       expect(ending.t).toBe("ended");
@@ -433,21 +417,14 @@ describe("マッチングから決着まで", () => {
     const records = await storedRecords();
     expect(records).toHaveLength(1);
     const record = records[0]!;
-    let initialCards: string[] = [];
-    const result = replay(record, {
-      fingerprint: engineFingerprint(),
-      inspect: (state, index) => {
-        if (index === 0) initialCards = initialCardIds(state);
-        inspectState(state, initialCards);
-      },
-    });
+    const result = replay(record, engineFingerprint());
     expect(result.failures).toEqual([]);
     expect(result.applied).toBe(record.moves.length);
     // コイントスに勝った座席は後攻を選んでいる。
     expect(record.firstPlayer).toBe(opponent(tossWinner(record.seed, record.decks)));
     // 何手で決着するかはシャッフルしだいで、始まってすぐに決まる対局もある。手数ではなく、両者が指したことと、
     // 記録が決着を持ち、それが両者へ伝えた勝者と合うことを見る（再生がその決着に届くことは `replay` が見る）。
-    expect(new Set(record.moves.map((logged) => logged.move.player))).toEqual(new Set([0, 1]));
+    expect(new Set(record.moves.map((logged) => logged.seat))).toEqual(new Set([0, 1]));
     expect(record.outcome).not.toBeNull();
     for (const ending of endings) {
       if (ending.t === "ended") expect(ending.matchResult.winner).toBe(record.outcome?.winner);
@@ -494,13 +471,13 @@ describe("マッチングから決着まで", () => {
 
     /**
      * カードの定義が変わった記録は読み返さない（§6.3）。そのまま再生すると、誤りを出さずに
-     * 違う盤面を見せる。別のカードデータで指したことにした 1 行を植えて、エンドポイントが弾くのを見る。
+     * 違う盤面を見せる。別のカードの表で指したことにした 1 行を植えて、エンドポイントが弾くのを見る。
      */
     const planted: MatchRecord = {
       ...record,
       // エンドポイントは識別子の形を確かめてから走査に入るので、ここも本物と同じ形にする。
       matchId: randomUUID(),
-      engine: { ...record.engine, cardDataSha256: "ちがうカードデータ" },
+      engine: { ...record.engine, cardTable: "ちがう指紋" },
     };
     await plant(planted);
     const stale = await fetch(`http://${base}/api/replay`, {
@@ -511,14 +488,12 @@ describe("マッチングから決着まで", () => {
     expect(stale.status).toBe(409);
 
     /**
-     * 種の読み方が変わる前の版も読み返さない（§6.4）。こちらは弾かないと、初期盤面だけが
-     * 誤りを出さずに描けてしまい、別のシャッフルを見ていることが読む人に分からない。
+     * TS 版のエンジンで指した版も読み返さない（§6.4）。
      */
     const old: MatchRecord = {
       ...record,
       matchId: randomUUID(),
-      schemaVersion: 2,
-      seed: 1234 as unknown as string,
+      schemaVersion: 4,
     };
     await plant(old);
     const outdated = await fetch(`http://${base}/api/replay`, {

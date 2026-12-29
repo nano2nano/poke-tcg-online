@@ -1,14 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SavedDeck } from "./deck.js";
-import {
-  claim,
-  defaultBotName,
-  liveSeatOf,
-  resolveBotDeckChoice,
-  resolveDeckChoice,
-  shareFor,
-  type Seated,
-} from "./join.js";
+import { claim, liveSeatOf, resolveDeckChoice, shareFor, type Seated } from "./join.js";
 import { rememberSeat } from "./seat.js";
 
 let items: Map<string, string>;
@@ -70,7 +62,6 @@ describe("liveSeatOf", () => {
 
   it("ほかの理由で断ったときと、席の無い断りは null", () => {
     expect(liveSeatOf({ ok: false, code: "account-not-found", errors: [], seat })).toBeNull();
-    // AI の重みを読んでいる途中は、まだ席が無い。
     expect(liveSeatOf({ ok: false, code: "bot-match-live", errors: [] })).toBeNull();
     expect(liveSeatOf({ ok: true, ticket: "チケット", seat })).toBeNull();
   });
@@ -108,40 +99,12 @@ describe("resolveDeckChoice", () => {
     updatedAt: "",
     errors,
   });
-  const presets = [{ label: "表のデッキ", aces: [] }];
-
-  it("選んだものが一覧にあればそれを使い、無ければ規則を通る保存したデッキ、表のデッキの順に選ぶ", () => {
+  it("選んだものが一覧にあればそれを使い、無ければ規則を通る保存したデッキ、サンプルデッキの順に選ぶ", () => {
     const saved = [deck("通らない", ["60 枚にしてください"]), deck("通る")];
-    expect(resolveDeckChoice("sample", saved, presets)).toBe("sample");
-    expect(resolveDeckChoice("saved:通らない", saved, presets)).toBe("saved:通らない");
-    expect(resolveDeckChoice("saved:消した", saved, presets)).toBe("saved:通る");
-    expect(resolveDeckChoice("preset:外れた", [], presets)).toBe("preset:表のデッキ");
-    expect(resolveDeckChoice(null, [], [])).toBe("sample");
-  });
-});
-
-describe("resolveBotDeckChoice", () => {
-  const saved: SavedDeck[] = [
-    { deckId: "組んだ", name: "組んだ", cards: [], updatedAt: "", errors: [] },
-  ];
-  const presets = [{ label: "表のデッキ", aces: [] }];
-
-  it("選んだものが一覧にあればそれを使い、無ければ保存したデッキがあっても表のデッキを選ぶ", () => {
-    expect(resolveBotDeckChoice("saved:組んだ", saved, presets)).toBe("saved:組んだ");
-    expect(resolveBotDeckChoice("sample", saved, presets)).toBe("sample");
-    expect(resolveBotDeckChoice(null, saved, presets)).toBe("preset:表のデッキ");
-    expect(resolveBotDeckChoice("saved:消した", saved, presets)).toBe("preset:表のデッキ");
-    expect(resolveBotDeckChoice(null, saved, [])).toBe("sample");
-  });
-});
-
-describe("選ぶ前に出しておく AI", () => {
-  it("latest が置かれていれば、一覧の先頭でなくても latest にする", () => {
-    expect(defaultBotName([{ name: "2026-10-07-g546" }, { name: "latest" }])).toBe("latest");
-  });
-
-  it("latest が無ければ一覧の先頭にし、一覧が空なら空にする", () => {
-    expect(defaultBotName([{ name: "b" }, { name: "a" }])).toBe("b");
-    expect(defaultBotName([])).toBe("");
+    expect(resolveDeckChoice("sample", saved)).toBe("sample");
+    expect(resolveDeckChoice("saved:通らない", saved)).toBe("saved:通らない");
+    expect(resolveDeckChoice("saved:消した", saved)).toBe("saved:通る");
+    expect(resolveDeckChoice("saved:消した", [saved[0]!])).toBe("sample");
+    expect(resolveDeckChoice(null, [])).toBe("sample");
   });
 });

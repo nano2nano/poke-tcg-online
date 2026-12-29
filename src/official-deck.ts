@@ -6,8 +6,7 @@
  * ほぼ一意に `defId` が決まる。決まらない ID は、推測せず候補を返す（5.3 節）。
  */
 
-import type { CardDef, CardDefId } from "./engine.js";
-import { loadGeneratedCards } from "./engine.js";
+import { catalog, type CardDefId, type CardEntry } from "./engine.js";
 import { choiceOf, type CardChoice } from "./card-index.js";
 
 export interface OfficialCard {
@@ -53,13 +52,13 @@ export function resolveOfficialDeck(cards: OfficialCard[]): OfficialDeckResult {
   return { entries, failures };
 }
 
-let cardIdIndex: Map<string, CardDef[]> | null = null;
+let cardIdIndex: Map<string, CardEntry[]> | null = null;
 
 /** カード ID → 定義。候補の並びは `defId` の昇順で、入力が同じなら結果も同じになる（D-4）。 */
-function byCardId(): Map<string, CardDef[]> {
+function byCardId(): Map<string, CardEntry[]> {
   if (cardIdIndex !== null) return cardIdIndex;
-  const built = new Map<string, CardDef[]>();
-  for (const def of loadGeneratedCards()) {
+  const built = new Map<string, CardEntry[]>();
+  for (const def of catalog().cards) {
     for (const cardId of new Set(def.prints.map((print) => print.cardID))) {
       const defs = built.get(cardId);
       if (defs === undefined) built.set(cardId, [def]);

@@ -5,7 +5,12 @@
  * Start へ渡すのは、ビルドで画面の骨組みを `index.html` へ書き出すときのためである。
  */
 
+import { initEngine } from "../src/engine.js";
 import server, { Server, type Env } from "../src/worker.js";
+import engineModule from "../wasm/pkg/ptcg_wasm_bg.wasm";
+
+// エンジンの WASM を読むのはここだけにする。Node で動くテストは同じ本体をファイルから読む（`tests/setup-engine.ts`）。
+initEngine(engineModule);
 
 export { Server };
 

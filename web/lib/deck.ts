@@ -6,9 +6,8 @@
 
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { CardChoice } from "../../src/card-index.js";
-import type { DeckEntry } from "../../src/deck.js";
+import type { DeckEntry, DeckList } from "../../src/deck.js";
 import type { SavedDeck } from "../../src/decks.js";
-import type { DeckList } from "../../src/engine.js";
 import type { OfficialCard, OfficialFailure } from "../../src/official-deck.js";
 import { accountQuery, postAsPlayer } from "./account.js";
 import type { CardTable } from "./cards.js";

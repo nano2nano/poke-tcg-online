@@ -1,0 +1,28 @@
+/**
+ * AI のファイルを、このリポジトリが組み込んだエンジンと方策で読めるか確かめる（仕様 7.3 節）。
+ *
+ *     npm run bot:check -- <AI のファイル>
+ *
+ * 読めないファイルを R2 に置くと、その名前を選んだ人が対戦を始められない。置く前にここを通す。
+ */
+
+import { readFileSync } from "node:fs";
+import { botFromBytes } from "../src/bots.js";
+import { botBuild, initEngine } from "../src/engine.js";
+import { ENGINE_WASM_PATH } from "./engine-identity.js";
+
+const path = process.argv[2];
+if (path === undefined) {
+  console.error("使い方: npm run bot:check -- <AI のファイル>");
+  process.exit(2);
+}
+initEngine(readFileSync(ENGINE_WASM_PATH));
+try {
+  const { identity } = botFromBytes(path, readFileSync(path));
+  console.log(`読める。世代 ${identity.generation}、重みの SHA-256 ${identity.weightsSha256}`);
+} catch (error) {
+  const { engine, policy } = botBuild();
+  console.error(`読めない: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`組み込んだエンジンは ${engine}、方策の計算の版は ${policy}`);
+  process.exit(1);
+}

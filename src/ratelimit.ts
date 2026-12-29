@@ -30,7 +30,7 @@ export class RateLimit {
   /**
    * 1 回ぶん使う。使えたら true、いまは待ってほしいときは false。
    *
-   * 時計を引数で受けるのは、テストが眠らずに済むようにするためである（コア D-3 と同じ考え方）。
+   * 時計を引数で受けるのは、テストが眠らずに済むようにするためである。
    */
   take(origin: Origin, nowMs: number): boolean {
     const { burst, refillMs, origins } = this.options;

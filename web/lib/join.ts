@@ -2,31 +2,27 @@
  * 対戦に入る。デッキを出して相手をさがすか、AI との対戦を頼み、席が決まったら座席を返す。
  */
 
-import type { BotEntry, DeckPreset } from "../../src/bots.js";
-import type { DeckList } from "../../src/engine.js";
+import type { DeckList } from "../../src/deck.js";
 import type { ClaimOutcome, JoinOutcome, Seated } from "../../src/lobby.js";
 import { queryOptions } from "@tanstack/react-query";
 import { getJson, postJson } from "./api.js";
-import type { CardTable } from "./cards.js";
 import { deckCards, type SavedDeck } from "./deck.js";
 import { sha256Hex, storedSeat, toHex, type StoredSeat } from "./seat.js";
 
-export type { DeckList, DeckPreset };
+export type { DeckList };
 
 /**
- * 対戦に使うデッキの選び方。保存したデッキは `saved:<deckId>`、サンプルデッキは `sample`、
- * AI と同じ表のデッキは `preset:<ラベル>`。選んだものは、次に開いたときのためにこのブラウザに残す。
+ * 対戦に使うデッキの選び方。保存したデッキは `saved:<deckId>`、サンプルデッキは `sample`。
+ * 選んだものは、次に開いたときのためにこのブラウザに残す。
  */
-export type DeckChoice = `saved:${string}` | "sample" | `preset:${string}`;
+export type DeckChoice = `saved:${string}` | "sample";
 
 const CHOICE_KEY = "poke-deck-choice";
 
 export function storedDeckChoice(): DeckChoice | null {
   try {
     const choice = localStorage.getItem(CHOICE_KEY);
-    return choice === "sample" || /^(saved|preset):./.test(choice ?? "")
-      ? (choice as DeckChoice)
-      : null;
+    return choice === "sample" || /^saved:./.test(choice ?? "") ? (choice as DeckChoice) : null;
   } catch {
     return null;
   }
@@ -41,48 +37,21 @@ export function rememberDeckChoice(choice: DeckChoice): void {
 }
 
 /**
- * 使うデッキ。前に選んだものが一覧に無ければ（消したデッキ、表から外れたデッキ）、規則を通る保存したデッキの先頭か、
- * AI と同じ表のデッキの先頭にする。サンプルデッキは AI が学んだことの無い相手になる。
+ * 使うデッキ。前に選んだものが一覧に無ければ（消したデッキ）、規則を通る保存したデッキの先頭か、
+ * サンプルデッキにする。
  */
 export function resolveDeckChoice(
   picked: DeckChoice | null,
   saved: readonly SavedDeck[],
-  presets: readonly DeckPreset[],
 ): DeckChoice {
-  if (picked !== null && isListed(picked, saved, presets)) return picked;
+  if (picked !== null && isListed(picked, saved)) return picked;
   const playable = saved.find(({ errors }) => errors.length === 0);
-  if (playable !== undefined) return `saved:${playable.deckId}`;
-  return firstPreset(presets);
-}
-
-/**
- * AI のデッキ。自分のデッキと違い、既定は保存したデッキではなく表のデッキの先頭にする。
- * AI が学習で握ったのは表のデッキだけで、ほかのデッキの回し方は学んでいない。
- */
-export function resolveBotDeckChoice(
-  picked: DeckChoice | null,
-  saved: readonly SavedDeck[],
-  presets: readonly DeckPreset[],
-): DeckChoice {
-  if (picked !== null && isListed(picked, saved, presets)) return picked;
-  return firstPreset(presets);
-}
-
-function firstPreset(presets: readonly DeckPreset[]): DeckChoice {
-  return presets[0] === undefined ? "sample" : `preset:${presets[0].label}`;
+  return playable === undefined ? "sample" : `saved:${playable.deckId}`;
 }
 
 /** 選んだデッキが、いまの一覧にあるか。サンプルデッキはいつもある。 */
-export function isListed(
-  choice: DeckChoice,
-  saved: readonly SavedDeck[],
-  presets: readonly DeckPreset[],
-): boolean {
-  return (
-    choice === "sample" ||
-    saved.some(({ deckId }) => `saved:${deckId}` === choice) ||
-    presets.some(({ label }) => `preset:${label}` === choice)
-  );
+export function isListed(choice: DeckChoice, saved: readonly SavedDeck[]): boolean {
+  return choice === "sample" || saved.some(({ deckId }) => `saved:${deckId}` === choice);
 }
 
 /**
@@ -91,12 +60,11 @@ export function isListed(
 export async function deckRequest(
   choice: DeckChoice,
   saved: readonly SavedDeck[],
-): Promise<{ deck: DeckList } | { deckPreset: string }> {
-  if (choice === "sample") return { deck: await getJson<DeckList>("/api/sample-deck") };
-  if (choice.startsWith("preset:")) return { deckPreset: choice.slice("preset:".length) };
+): Promise<DeckList> {
+  if (choice === "sample") return getJson<DeckList>("/api/sample-deck");
   const deck = saved.find(({ deckId }) => `saved:${deckId}` === choice);
   if (deck === undefined) throw new Error("選んだデッキが見つかりません");
-  return { deck: deckCards(deck.cards) };
+  return deckCards(deck.cards);
 }
 
 export interface SeedShare {
@@ -142,33 +110,12 @@ export function liveSeatOf(outcome: JoinOutcome): Seated | null {
   return outcome.seat ?? null;
 }
 
-export interface BotList {
-  bots: BotEntry[];
-  decks: DeckPreset[];
-}
-
-/** AI の一覧。AI と対戦する欄と、AI どうしの対戦を立てる欄が同じ答えを使う。 */
+/** AI の名前の一覧。AI と対戦する欄と、AI どうしの対戦を立てる欄が同じ答えを使う。 */
 export const botListQuery = queryOptions({
   queryKey: ["bots"],
-  queryFn: () => getJson<BotList>("/api/bots"),
+  queryFn: () => getJson<{ bots: string[] }>("/api/bots"),
   staleTime: Infinity,
 });
-
-/** いちばん新しい重みを置く AI の名前。新しい重みが出るたびに、この名前の中身を置き換える。 */
-export const LATEST_BOT = "latest";
-
-/** 選ぶ前に出しておく AI。`latest` が置かれていればそれ、無ければ一覧の先頭にする。 */
-export function defaultBotName(bots: readonly { name: string }[]): string {
-  return bots.find((bot) => bot.name === LATEST_BOT)?.name ?? bots[0]?.name ?? "";
-}
-
-/** デッキの名前は看板のカードの名前をつなぐ。カードの表が届くまではラベルを出す（仕様 7.3 節）。 */
-export function presetName(deck: DeckPreset, cards: CardTable): string {
-  const names = deck.aces.map((ace) => cards[ace]?.name);
-  return names.length > 0 && names.every((one) => one !== undefined)
-    ? names.join("・")
-    : deck.label;
-}
 
 /**
  * 相手を待つのをやめる。もう席が決まっていれば、引き換えと同じ答えが返る。

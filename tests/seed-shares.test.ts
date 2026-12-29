@@ -17,7 +17,7 @@ import type { ServerMessage } from "../src/protocol.js";
 import { MatchRegistry } from "../src/registry.js";
 import { seedCommitmentHolds } from "../src/replay.js";
 import { joinRequestSchema } from "../src/requests.js";
-import { ensureCards, legalDecks } from "./helpers.js";
+import { legalDecks } from "./helpers.js";
 import { startStorage } from "./worker.js";
 
 let storage: Awaited<ReturnType<typeof startStorage>>;
@@ -85,7 +85,6 @@ function newArena(): Arena {
  * 先に待っていた側は対戦が始まる前に引き換えるので、始まる前の席も引き換えられることをここで通す。
  */
 async function seatBoth(arena: Arena, commits: SeedShares): Promise<[Seated, Seated]> {
-  ensureCards();
   const join = async (name: string, commit: string | null) => {
     const { account, secret } = await arena.accounts.create(name, 0);
     const request = {
@@ -210,12 +209,10 @@ describe("シェアの開示", () => {
     arena.hub.handle(socket, a.seatToken, { t: "ping" });
     arena.hub.handle(socket, a.seatToken, { t: "hello" });
     arena.hub.handle(socket, a.seatToken, { t: "concede" });
-    arena.hub.handle(socket, a.seatToken, { t: "setup", active: "c0", bench: [] });
     expect(socket.sent.map((message) => message.t)).toEqual([
       "pending",
       "pong",
       "pending",
-      "error",
       "error",
     ]);
     expect(arena.registry.live()).toHaveLength(0);
@@ -226,7 +223,6 @@ describe("シェアの開示", () => {
    * 残せば次のスイープでも同じ形で失敗して、両座席は始まらない対戦を待ち続ける。
    */
   it("始められなかった対戦は捨て、座席へ知らせて閉じる", () => {
-    ensureCards();
     const arena = newArena();
     const pending: PendingMatch = {
       matchId: "broken",

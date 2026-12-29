@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { cardImageRoute, forgetCardImages, OFFICIAL_SITE } from "../src/card-image.js";
 import { cardIndex } from "../src/card-index.js";
-import { ensureCards } from "./helpers.js";
+
 import { startWorker, type TestWorker } from "./worker.js";
 
 const IMAGE = "/assets/images/card_images/large/SV9a/047386_P_MYANMAEX.jpg";
@@ -27,7 +27,6 @@ const get = (path: string) => new Request(`http://server${path}`);
 /** 公式の読み方を見るテストでは、カードの表にあるかを問わない。表で絞るのは別のテストで見る。 */
 const isKnown = () => true;
 
-beforeAll(() => ensureCards());
 beforeEach(() => forgetCardImages());
 
 describe("公式のカード画像への転送", () => {

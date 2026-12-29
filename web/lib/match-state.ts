@@ -4,59 +4,32 @@
  * DOM に触れず、受け取った値を書き換えない。同じ状態と同じメッセージからは、いつも同じ状態を返す。
  */
 
-import type { CardDefId, Move, Player, PlayerView, SpectatorView } from "../../src/engine.js";
+import type { Move, Player, PlayerEvent, View } from "../../src/engine.js";
 import type { ReplayFrame } from "../../src/history.js";
-import type {
-  AnswerDestination,
-  AttackView,
-  DeckPlacementView,
-  MulliganReveal,
-  SetupView,
-} from "../../src/match.js";
+import type { MulliganReveal } from "../../src/match.js";
 import type {
   EndedMessage,
   ServerMessage,
   SpectatorEndedMessage,
   SpectatorSeat,
 } from "../../src/protocol.js";
-import { shuffledDecks } from "./board-moves.js";
-
-/** 対戦準備で選びかけのバトル場とベンチ。局面が届き直しても、まだ出せる候補なら残す。 */
-export interface SetupDraft {
-  active: string | null;
-  bench: string[];
-}
 
 export interface SeatState {
   seat: Player;
   matchId: string | null;
   stateVersion: number;
-  view: PlayerView | null;
+  view: View | null;
   legalMoves: Move[] | null;
-  setup: SetupView | null;
-  deckPlacement: DeckPlacementView | null;
-  answerDestinations: (AnswerDestination | null)[] | null;
-  revealedCards: CardDefId[] | null;
-  attacks: AttackView[] | null;
   mulligans: MulliganReveal[];
   /** 対戦が始まる前に届く、コイントスに勝った座席。 */
   toss: Player | null;
   firstPlayer: Player | null;
-  toMove: Player | null;
-  /** いまの局面へ来るあいだに山札を切った座席。 */
-  shuffled: Player[];
+  /** 前の局面からいまの局面へ来るあいだに起きたこと。局面一式を受け取り直したときは空。 */
+  events: PlayerEvent[];
   /** 終わった対戦では通らないので、決着したら null にする。 */
   spectatorToken: string | null;
   ended: Omit<EndedMessage, "t" | "view"> | null;
-  setupDraft: SetupDraft;
 }
-
-/** 画面の中で起きる操作。サーバへ送る手そのものは状態を変えず、返ってきた局面で変わる。 */
-export type SetupAction =
-  | { t: "choose-active"; instanceId: string }
-  | { t: "toggle-bench"; instanceId: string };
-
-export type SeatAction = ServerMessage | SetupAction;
 
 /** 座席に着いたときの状態。局面は、コイントスに勝った座席が先攻か後攻かを選んだあとの `sync` で届く。 */
 export function initialSeatState(seat: Player): SeatState {
@@ -66,125 +39,56 @@ export function initialSeatState(seat: Player): SeatState {
     stateVersion: 0,
     view: null,
     legalMoves: null,
-    setup: null,
-    deckPlacement: null,
-    answerDestinations: null,
-    revealedCards: null,
-    attacks: null,
     mulligans: [],
     toss: null,
     firstPlayer: null,
-    toMove: null,
-    shuffled: [],
+    events: [],
     spectatorToken: null,
     ended: null,
-    setupDraft: emptyDraft(),
   };
 }
 
-/** 準備のバトル場とベンチをまとめて選べる候補。選べないあいだは null。 */
-export function setupOffer(state: SeatState): Extract<SetupView, { kind: "choose" }> | null {
-  return state.ended === null && state.setup?.kind === "choose" ? state.setup : null;
-}
-
-export function seatReducer(state: SeatState, action: SeatAction): SeatState {
-  switch (action.t) {
+export function seatReducer(state: SeatState, message: ServerMessage): SeatState {
+  switch (message.t) {
     case "sync":
-    case "delta": {
-      const next: SeatState = {
+    case "delta":
+      return {
         ...state,
-        stateVersion: action.stateVersion,
-        view: action.view,
-        legalMoves: action.legalMoves,
-        setup: action.setup,
-        deckPlacement: action.deckPlacement,
-        answerDestinations: action.answerDestinations,
-        revealedCards: action.revealedCards,
-        attacks: action.attacks,
+        stateVersion: message.stateVersion,
+        view: message.view,
+        legalMoves: message.legalMoves,
         // delta が運ぶのは準備のあいだだけで、無ければ前のものから変わっていない。
-        mulligans: action.mulligans ?? state.mulligans,
-        toMove: action.toMove,
-        shuffled: action.t === "delta" ? shuffledDecks(action.events) : [],
-        ...(action.t === "sync"
+        mulligans: message.mulligans ?? state.mulligans,
+        events: message.t === "delta" ? message.events : [],
+        ...(message.t === "sync"
           ? {
-              matchId: action.matchId,
-              firstPlayer: action.firstPlayer,
-              spectatorToken: action.spectatorToken,
+              matchId: message.matchId,
+              firstPlayer: message.firstPlayer,
+              spectatorToken: message.spectatorToken,
             }
           : {}),
       };
-      return withDraft(next, state.setupDraft);
-    }
     case "pending":
-      return action.toss === state.toss ? state : { ...state, toss: action.toss };
+      return message.toss === state.toss ? state : { ...state, toss: message.toss };
     case "ended": {
-      const { t: _t, view, ...ended } = action;
-      return withDraft(
-        {
-          ...state,
-          view,
-          legalMoves: null,
-          setup: null,
-          deckPlacement: null,
-          answerDestinations: null,
-          revealedCards: null,
-          attacks: null,
-          shuffled: [],
-          spectatorToken: null,
-          ended,
-        },
-        emptyDraft(),
-      );
-    }
-    case "choose-active": {
-      if (setupOffer(state) === null) return state;
-      const active = state.setupDraft.active === action.instanceId ? null : action.instanceId;
-      return withDraft(state, { ...state.setupDraft, active });
-    }
-    case "toggle-bench": {
-      const offer = setupOffer(state);
-      if (offer === null) return state;
-      const { bench } = state.setupDraft;
-      if (bench.includes(action.instanceId)) {
-        return withDraft(state, {
-          ...state.setupDraft,
-          bench: bench.filter((id) => id !== action.instanceId),
-        });
-      }
-      if (bench.length >= offer.benchSlots) return state;
-      return withDraft(state, { ...state.setupDraft, bench: [...bench, action.instanceId] });
+      const { t: _t, view, ...ended } = message;
+      return { ...state, view, legalMoves: null, events: [], spectatorToken: null, ended };
     }
     default:
       return state;
   }
 }
 
-function emptyDraft(): SetupDraft {
-  return { active: null, bench: [] };
-}
-
-/** 選びかけを、いま出せる候補に合わせて置く。バトル場に選んだカードはベンチから外す。 */
-function withDraft(state: SeatState, draft: SetupDraft): SeatState {
-  const offer = setupOffer(state);
-  if (offer === null) return { ...state, setupDraft: emptyDraft() };
-  const active = draft.active !== null && offer.active.includes(draft.active) ? draft.active : null;
-  const bench = draft.bench
-    .filter((id) => offer.bench.includes(id) && id !== active)
-    .slice(0, offer.benchSlots);
-  return { ...state, setupDraft: { active, bench } };
-}
-
 export interface WatchState {
   stateVersion: number;
-  view: SpectatorView | null;
+  view: View | null;
   seats: [SpectatorSeat, SpectatorSeat] | null;
   firstPlayer: Player | null;
-  toMove: Player | null;
   ended: Omit<SpectatorEndedMessage, "t" | "view"> | null;
 }
 
 export function initialWatchState(): WatchState {
-  return { stateVersion: 0, view: null, seats: null, firstPlayer: null, toMove: null, ended: null };
+  return { stateVersion: 0, view: null, seats: null, firstPlayer: null, ended: null };
 }
 
 export function watchReducer(state: WatchState, message: ServerMessage): WatchState {
@@ -196,15 +100,9 @@ export function watchReducer(state: WatchState, message: ServerMessage): WatchSt
         view: message.view,
         seats: message.seats,
         firstPlayer: message.firstPlayer,
-        toMove: message.toMove,
       };
     case "spectator-delta":
-      return {
-        ...state,
-        stateVersion: message.stateVersion,
-        view: message.view,
-        toMove: message.toMove,
-      };
+      return { ...state, stateVersion: message.stateVersion, view: message.view };
     case "spectator-ended": {
       const { t: _t, view, ...ended } = message;
       return { ...state, view, ended };
@@ -227,6 +125,8 @@ export interface ReplayState {
   /** 出した問い合わせの番号。返ってくる順は、出した順と同じとは限らない。 */
   asked: number;
   frame: ReplayFrame | null;
+  /** 描いている局面が、前に描いた局面の次の 1 手か。そのときだけ、盤面はイベントからカードを動かす。 */
+  stepped: boolean;
 }
 
 export type ReplayAction =
@@ -243,7 +143,7 @@ export function initialReplayState({
   seat: Player;
   moveCount: number;
 }): ReplayState {
-  return { matchId, seat, ply: 0, wanted: 0, moveCount, asked: 0, frame: null };
+  return { matchId, seat, ply: 0, wanted: 0, moveCount, asked: 0, frame: null, stepped: false };
 }
 
 export function clampPly(state: ReplayState, ply: number): number {
@@ -263,11 +163,19 @@ export function replayReducer(state: ReplayState, action: ReplayAction): ReplayS
     case "frame": {
       if (action.asked !== state.asked) return state;
       const { frame } = action;
+      const stepped = state.frame !== null && frame.ply === state.ply + 1;
       // 辿れる上限を下げないと、「さいごまで」がその先を頼み続け、毎回同じ手数が返って進まないように見える。
       if (frame.divergedAt !== null) {
-        return { ...state, frame, ply: frame.ply, wanted: frame.ply, moveCount: frame.divergedAt };
+        return {
+          ...state,
+          frame,
+          stepped,
+          ply: frame.ply,
+          wanted: frame.ply,
+          moveCount: frame.divergedAt,
+        };
       }
-      return { ...state, frame, ply: frame.ply };
+      return { ...state, frame, stepped, ply: frame.ply };
     }
     case "failed":
       // 行き先を戻さないと、1 度失敗しただけで次に押したぶんが 1 手飛ぶ。

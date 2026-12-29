@@ -29,7 +29,6 @@ import { BotStore } from "./bots.js";
 import { cardImageRoute } from "./card-image.js";
 import { ensureSchema } from "./database.js";
 import { DeckStore } from "./decks.js";
-import { registerPoolCards } from "./engine.js";
 
 declare const WebSocketPair: typeof WebSocketPairConstructor;
 
@@ -52,8 +51,6 @@ export default {
   },
 };
 
-let cardsRegistered = false;
-
 /** アラームの間隔。置くたびに書き込み 1 行と数えられるので、降ろされるまでの 70 秒に収まる範囲で長く取る。 */
 const HOLD_MS = 60_000;
 
@@ -67,10 +64,6 @@ export class Server {
     private readonly state: DurableObjectState,
     env: Env,
   ) {
-    if (!cardsRegistered) {
-      registerPoolCards();
-      cardsRegistered = true;
-    }
     const accounts = new AccountStore(env.DB);
     const archive = new MatchArchive(env.DB, env.ARCHIVE, accounts);
     this.app = createApp({

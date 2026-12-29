@@ -8,13 +8,12 @@
  */
 
 import { useEffect, useEffectEvent, useReducer, useState, type ActionDispatch } from "react";
-import type { Player, PlayerView, SpectatorView } from "../../src/engine.js";
+import type { Player, View } from "../../src/engine.js";
 import type { ServerMessage } from "../../src/protocol.js";
 import { useCardData } from "./cards.js";
 import { keepAlive, reconnector, socketUrl } from "./connection.js";
 import { describeMove, moveTargets } from "./describe-move.js";
-import { shuffledDecks } from "./board-moves.js";
-import { describeEvents, seatDisplayName, type Notice } from "./describe.js";
+import { describeEvents, readerView, seatDisplayName, type Notice } from "./describe.js";
 import { initialWatchState, watchReducer, type WatchState } from "./match-state.js";
 import {
   initialPlayback,
@@ -47,7 +46,7 @@ export function useWatch(token: string): Watching {
     let disposed = false;
     let socket: WebSocket | null = null;
     /** 直前に届いた局面の、両座席の射影。指された手の見出しは、指す直前の盤面から作る。 */
-    let seatViews: [PlayerView, PlayerView] | null = null;
+    let seatViews: [View, View] | null = null;
     /** 先攻のコイントスを見せたか。`spectator-sync` は繋ぎ直すたびに届くので、2 度は出さない。 */
     let firstPlayerShown = false;
 
@@ -79,7 +78,7 @@ export function useWatch(token: string): Watching {
             setStatus("");
             const notices: Notice[] = [];
             // 対戦が始まったあとに開いた画面では、先攻はもう済んだ話なので出さない。
-            if (!firstPlayerShown && message.view.phase === "setup") {
+            if (!firstPlayerShown && message.view.setup) {
               firstPlayerShown = true;
               const choice = message.toss === message.firstPlayer ? "先攻" : "後攻";
               notices.push({
@@ -91,8 +90,7 @@ export function useWatch(token: string): Watching {
             arrive({
               stateVersion: message.stateVersion,
               ...board(message.view, seatViews),
-              shuffled: [],
-              toMove: message.toMove,
+              events: [],
               moved: null,
               lines: notices,
             });
@@ -117,8 +115,7 @@ export function useWatch(token: string): Watching {
             arrive({
               stateVersion: message.stateVersion,
               ...board(message.view, seatViews),
-              shuffled: shuffledDecks(message.events),
-              toMove: message.toMove,
+              events: message.events,
               moved,
               lines: notices,
             });
@@ -166,13 +163,8 @@ export function useWatch(token: string): Watching {
 }
 
 /** 局面のうち描くもの。座席の射影があれば、両者とも自分の側の射影で手札まで描く。 */
-function board(
-  view: SpectatorView,
-  seatViews: [PlayerView, PlayerView] | null,
-): Pick<WatchFrame, "open" | "sides" | "stadium"> {
-  return {
-    open: seatViews !== null,
-    sides: seatViews === null ? view.players : [seatViews[0].self, seatViews[1].self],
-    stadium: view.stadium,
-  };
+function board(view: View, seatViews: [View, View] | null): Pick<WatchFrame, "open" | "view"> {
+  return seatViews === null
+    ? { open: false, view }
+    : { open: true, view: { ...readerView(seatViews, 0), viewer: "spectator" } };
 }

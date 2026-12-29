@@ -1,29 +1,13 @@
 /**
  * 座席とサーバのあいだを流れるメッセージ（`docs/spec/battle-server.md` 3.2 節）。
  *
- * この形が運ぶ値は、すべて `playerView` / `spectatorView` / `projectEvents` / 手番側だけの合法手の
- * いずれかである（同 4.1 節の S-2）。`GameState` と生の `DomainEvent` を運ぶ欄を作らない。
+ * この形が運ぶ値は、すべてエンジンが見る人ごとに絞った見え方とイベント、それに決める座席の選べる行動の
+ * いずれかである（同 4.1 節の S-2）。絞る前の盤面とイベントを運ぶ欄を作らない。
  */
 
 import { z } from "zod";
-import type {
-  CardDefId,
-  GameOutcome,
-  Move,
-  Player,
-  PlayerEvent,
-  PlayerView,
-  SpectatorView,
-} from "./engine.js";
-import type {
-  AnswerDestination,
-  AttackView,
-  DeckPlacementView,
-  MatchResult,
-  MulliganReveal,
-  SeatInfo,
-  SetupView,
-} from "./match.js";
+import type { GameOutcome, Move, Player, PlayerEvent, View } from "./engine.js";
+import type { MatchResult, MulliganReveal, SeatInfo } from "./match.js";
 import type { SeedShares } from "./fingerprint.js";
 
 /**
@@ -65,25 +49,16 @@ export const clientMessageSchema = z.discriminatedUnion("t", [
      * 手そのもの。**中身の形はここでは見ない。**
      *
      * `Move` はエンジンの型なので、ここへ写すとエンジンが増やすたびに 2 か所を直すことになり、
-     * 写し忘れたぶんは「正しい手なのに断られる」形で出る。サーバは受けた手を `legalMoves` と
-     * **構造ごと**突き合わせてから適用する（2.2 節の検査 3）ので、合法手と 1 欄でも違う object は
+     * 写し忘れたぶんは「正しい手なのに断られる」形で出る。サーバは受けた手を選べる行動と
+     * **構造ごと**突き合わせてから適用する（2.2 節の検査 3）ので、選べる行動と 1 欄でも違う object は
      * そこで落ちる。ここで見るのは object であることだけでよい。
      */
     move: z.record(z.string(), z.unknown()),
     /**
-     * 画面が実際に見せた手の、`legalMoves` の中での位置（6.2 節）。全部見せたなら省く。
+     * 画面が実際に見せた手の、選べる行動の中での位置（6.2 節）。全部見せたなら省く。
      * 記録にだけ使う自己申告で、手を受理するかどうかの判断には入らない。
      */
     offered: z.array(z.int().nonnegative()).optional(),
-  }),
-  /**
-   * 対戦準備のバトル場とベンチを 1 度に出す（2.4 節）。手番でなくても送れる。
-   * 値は手札のインスタンス ID で、合法かどうかはサーバがエンジンで確かめる。
-   */
-  z.object({
-    t: z.literal("setup"),
-    active: z.string().max(64),
-    bench: z.array(z.string().max(64)).max(8),
   }),
   /** コイントスに勝った座席が、先攻を取るか（2.5 節）。対戦が始まる前にだけ送れる。 */
   z.object({ t: z.literal("turn-order"), first: z.boolean() }),
@@ -96,71 +71,50 @@ export const clientMessageSchema = z.discriminatedUnion("t", [
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
 /**
- * 局面一式。`hello` の直後、`stale-version` と準備の答えを断ったときの応答、
- * 準備の答えを預かったとき（2.4 節）に送る。
+ * 局面一式。`hello` の直後と、`stale-version` の応答に送る。
  */
 export interface SyncMessage {
   t: "sync";
   matchId: string;
   seat: Player;
   stateVersion: number;
-  view: PlayerView;
-  /** 手番側の座席にだけ配列が入る。他方は null（4.1 節）。 */
+  view: View;
+  /** 決める座席にだけ配列が入る。他方は null（4.1 節）。 */
   legalMoves: Move[] | null;
-  /** 対戦準備でまとめて出せる候補か、出した答え（2.4 節）。準備の外では null。 */
-  setup: SetupView | null;
-  /** 選んだカードを山札の端へ順に置く選択なら、今選ぶカードがどこへ入るか。選ぶ座席にだけ入る（3.2 節）。 */
-  deckPlacement: DeckPlacementView | null;
-  /** 効果の選択なら、`legalMoves` と同じ並びで、その答えで選んだカードの行き先。選ぶ座席にだけ入る（3.2 節）。 */
-  answerDestinations: (AnswerDestination | null)[] | null;
-  /** 自分の山札か相手の手札を見て選ぶ効果なら、見せたカードのうちまだそのゾーンにあるもの。選ぶ座席にだけ入る（3.2 節）。 */
-  revealedCards: CardDefId[] | null;
-  /** バトルポケモンが宣言できるワザ。`Attack` の `attackIndex` はこの表の位置である。手番側の座席にだけ入る（3.2 節）。 */
-  attacks: AttackView[] | null;
   /** 対戦準備で引き直すときに見せた手札。両座席に同じものが入る（2.4 節）。 */
   mulligans: MulliganReveal[];
   /** 先攻。決めた `game-started` は対戦を作るときのイベントで、`delta` には載らない。 */
   firstPlayer: Player;
   /** コイントスに勝った座席（2.5 節）。トスを見る前に対戦が始まっていた座席にも、だれが選んだかを見せる。 */
   toss: Player;
-  /** 手を持つ座席。決着後は null。 */
-  toMove: Player | null;
   /** シャッフルの公正さのコミット（6.4 節）。対戦中に seed そのものは渡さない。 */
   seedCommit: string;
   /** 渡すかどうかは座席の側が決める（3.6 節）。 */
   spectatorToken: string;
 }
 
-/** 手が適用された。両座席へ送る。預かった準備の答えが続けて流れると、複数手ぶんになる（2.4 節）。 */
+/** 手が適用された。両座席へ送る。相手に見せない配置の手（2.4 節）は、指した座席にだけ送る。 */
 export interface DeltaMessage {
   t: "delta";
   stateVersion: number;
   events: PlayerEvent[];
-  view: PlayerView;
+  view: View;
   legalMoves: Move[] | null;
-  setup: SetupView | null;
-  deckPlacement: DeckPlacementView | null;
-  answerDestinations: (AnswerDestination | null)[] | null;
-  revealedCards: CardDefId[] | null;
-  attacks: AttackView[] | null;
   /** 対戦準備のあいだだけ載せる。無ければ、前に届いたものから変わっていない。 */
   mulligans?: MulliganReveal[];
-  /** 手を持つ座席。決着後は null。 */
-  toMove: Player | null;
 }
 
 /** 対戦が終わった。ここで初めて seed を明かす（1 節の S-3）。 */
 export interface EndedMessage {
   t: "ended";
   matchResult: MatchResult;
-  /** エンジンが付けた勝敗。投了と時間切れでは null。 */
   outcome: GameOutcome | null;
-  /** 16 進 32 桁。 */
+  /** 16 進 64 桁。 */
   seed: string;
   seedNonce: string;
   /** 両座席のシェア。参加のときに受け取ったコミットと突き合わせる（6.4 節）。 */
   seedShares: SeedShares;
-  view: PlayerView;
+  view: View;
 }
 
 /**
@@ -171,19 +125,17 @@ export interface EndedMessage {
 export interface SpectatorSyncMessage {
   t: "spectator-sync";
   stateVersion: number;
-  view: SpectatorView;
+  view: View;
   firstPlayer: Player;
   /** コイントスに勝った座席（2.5 節）。 */
   toss: Player;
-  /** 手を持つ座席。決着後は null。 */
-  toMove: Player | null;
   /**
    * 公開 id は渡さない。観戦トークンは座席の外へ配られる値なので、それを持つだけで
    * 対局ログと人を結び付けられる形にしない。
    */
   seats: [SpectatorSeat, SpectatorSeat];
   /** 両座席とも AI の対戦でだけ載る、両座席の射影（7.4 節）。 */
-  seatViews?: [PlayerView, PlayerView];
+  seatViews?: [View, View];
 }
 
 export type SpectatorSeat = Pick<SeatInfo, "displayName" | "rating">;
@@ -192,11 +144,9 @@ export interface SpectatorDeltaMessage {
   t: "spectator-delta";
   stateVersion: number;
   events: PlayerEvent[];
-  view: SpectatorView;
-  /** 手を持つ座席。決着後は null。 */
-  toMove: Player | null;
+  view: View;
   /** 両座席とも AI の対戦でだけ載る（7.4 節）。 */
-  seatViews?: [PlayerView, PlayerView];
+  seatViews?: [View, View];
   /** 両座席とも AI の対戦でだけ載る、いま指された手と指した座席（7.4 節）。 */
   moved?: { seat: Player; move: Move };
 }
@@ -206,9 +156,9 @@ export interface SpectatorEndedMessage {
   t: "spectator-ended";
   matchResult: MatchResult;
   outcome: GameOutcome | null;
-  view: SpectatorView;
+  view: View;
   /** 両座席とも AI の対戦でだけ載る（7.4 節）。 */
-  seatViews?: [PlayerView, PlayerView];
+  seatViews?: [View, View];
 }
 
 /**
