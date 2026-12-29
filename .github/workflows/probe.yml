@@ -1,0 +1,48 @@
+# 下調べ用（あとで消す）。GITHUB_TOKEN で PR を作れるかを試し、作れたらすぐ閉じてブランチも消す。
+name: probe
+
+on:
+  push:
+    branches: [claude/project-thread-vypn7f]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  create-pr:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: probe/pr-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          submodules: false
+      - name: main から小さな差のブランチを作る
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          echo "probe" > .probe
+          git add .probe && git commit -qm "probe"
+          git push origin "$BRANCH"
+      - name: PR を作ってみる
+        id: pr
+        run: |
+          set +e
+          out=$(gh api -X POST "repos/$GITHUB_REPOSITORY/pulls" -f title="probe（すぐ閉じる）" \
+            -f head="$BRANCH" -f base=main -f body="下調べ用。マージしない。" 2>&1)
+          code=$?
+          echo "$out" | head -c 600
+          echo
+          echo "exit=$code"
+          echo "number=$(echo "$out" | jq -r '.number // empty' 2>/dev/null)" >> "$GITHUB_OUTPUT"
+      - name: 閉じてブランチを消す
+        if: always()
+        run: |
+          if [ -n "${{ steps.pr.outputs.number }}" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/${{ steps.pr.outputs.number }}" -f state=closed --jq '.state'
+          fi
+          git push origin --delete "$BRANCH" || true
