@@ -62,7 +62,7 @@ function cryptoUniform(): number {
   return (crypto.getRandomValues(new Uint32Array(1))[0] as number) / 2 ** 32;
 }
 
-/** AI のファイルの先頭にある形式の印。そのあとに、ヘッダーの長さ（4 バイト）とヘッダーの JSON が続く。 */
+/** AI のファイルの先頭にあるマジックナンバー。そのあとに、ヘッダーの長さ（4 バイト）とヘッダーの JSON が続く。 */
 const MAGIC = new TextEncoder().encode("PKBOT1\n");
 
 /** 一覧のために読むファイルの頭の長さ。ヘッダーがここに収まらないファイルは、一覧に出さない。 */
@@ -160,10 +160,18 @@ export class BotStore {
   private async isListable(key: string, etag: string): Promise<boolean> {
     const known = this.listable.get(etag);
     if (known !== undefined) return known;
-    const object = await this.bucket.get(key, { range: { offset: 0, length: HEAD_BYTES } });
-    const listable = object !== null && namesThisBuild(new Uint8Array(await object.arrayBuffer()));
-    this.listable.set(etag, listable);
-    return listable;
+    // 読めなかったファイルは、そのファイルだけを一覧から外す。1 つの失敗でほかの AI まで選べなくしない。
+    try {
+      const object = await this.bucket.get(key, { range: { offset: 0, length: HEAD_BYTES } });
+      if (object === null) return false;
+      const listable = namesThisBuild(new Uint8Array(await object.arrayBuffer()));
+      // 並べたあとに置き換えられていたら、読んだのは別の中身である。覚えるのは、読んだ中身の etag にする。
+      this.listable.set(object.etag, listable);
+      return listable;
+    } catch (error) {
+      console.error(`${key} の頭を読めなかった:`, error);
+      return false;
+    }
   }
 
   load(name: string): Promise<BotLoad> {

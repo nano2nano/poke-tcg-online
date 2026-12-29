@@ -173,6 +173,17 @@ test("AI との対戦と AI どうしの対戦には、選んだデッキのカ�
   expect(sent[1]).toMatchObject({ decks: [deck, deck] });
 });
 
+test("選べる AI が 1 つも無ければ、そう出す", async ({ page }) => {
+  await page.route("**/api/bots", (route) => route.fulfill({ json: { bots: [] } }));
+  await page.goto("/");
+  await expect(page.locator("#bot-none")).toBeVisible();
+  await expect(page.locator("#bot-button")).toBeDisabled();
+
+  await page.goto("/watch");
+  await expect(page.locator("#watch-bots-none")).toBeVisible();
+  await expect(page.locator("#watch-bots-button")).toBeDisabled();
+});
+
 test("相手を待つあいだに押し直して断られても、前のチケットを待ち続ける", async ({ page }) => {
   const claimed = () => page.waitForResponse((response) => response.url().includes("/api/claim?"));
   const status = page.locator("#join-status");
