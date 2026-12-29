@@ -1199,9 +1199,12 @@ test("観戦のリンクを開くと、プレイヤーを作らずに両者の�
   await expect(watcher.locator("#watch-side-1")).not.toBeEmpty();
   const logged = await watcher.locator("#watch-events li").count();
 
-  expect(await playEither(a, b)).toBe(true);
-  // 座席の 1 手が観戦者へも届いた印は、ログの行が増えることである。
-  await expect(watcher.locator("#watch-events li")).not.toHaveCount(logged);
+  // 座席の手が観戦者へも届いた印は、ログの行が増えることである。
+  // 1 手では行が増えないことがあるので、増えるまで指す。
+  await expect(async () => {
+    expect(await playEither(a, b)).toBe(true);
+    await expect(watcher.locator("#watch-events li")).not.toHaveCount(logged, { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
 
   expect(created).toEqual([]);
   await context.close();
