@@ -1,0 +1,10 @@
+// `tools/bots-r2.ts` が本番の R2 に繋ぐための設定。この名前の Worker は出さない。
+// 本番の Worker と名前を分けてあるので、ここを通す呼び出しは本番の Worker に触れない。
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "poke-tcg-online-bots",
+  "compatibility_date": "2026-09-01",
+  "r2_buckets": [
+    { "binding": "ARCHIVE", "bucket_name": "poke-tcg-online-matches", "remote": true },
+  ],
+}

@@ -116,6 +116,31 @@ npm run deploy
 
 自動のデプロイと違い、対戦が終わるのを待たない。誰も指していない時間に出すこと。
 
+## AI のファイルを足す
+
+AI のファイルは R2 の `bots/` に置く（仕様 7.3 節）。学習のループは、新しいファイルを poke-tcg-agent のブランチ
+`online/bot` に `bot` と `latest.json` の 2 つで渡す（`agent/docs/online-bot.md` 8 節）。受け取るのは
+GitHub Actions の `bot-receive` で、main に対して手で始める。次の順に進み、どこかで落ちたら何も変えずに失敗で終わる。
+
+1. `bot` の SHA-256 と、ヘッダーの名前、エンジンの commit、方策の計算の版が `latest.json` と同じかを見る。
+2. `latest.json` の `agent` と `engine` が、それぞれのリポジトリの main にある commit かを見る。
+3. main の submodule でビルドしたものと版（エンジンの commit と方策の計算の版）を比べる。違えば、submodule を
+   `agent` と `engine` に合わせてビルドし直す。
+4. そのビルドで `npm run bot:check` を通す。読めないファイルと、ヘッダーのデッキに画面の候補に出ないものがある
+   ファイルは落ちる。
+5. `bots/<名前>` に、同じ名前が無いときだけ足す。置き換えと削除はしない。
+6. 版が同じなら、本番の `GET /api/bots` に名前が出たことを見て終わる。違えば、足したファイルは本番の一覧に出ない。
+   submodule の 2 つを `agent` と `engine` に上げる PR を出し、それが本番に出てから名前が出たことを見る。
+
+`bots/` に何があるかは、`bots-list` で並べられる。こちらは読むだけである。
+
+どちらも R2 へは Wrangler の remote bindings で繋ぐ（`tools/bots-r2.ts`）。使うのはデプロイと同じ `production` の
+シークレットで、終わりに Cloudflare の API へ送った要求を並べる。繋ぐための要求のほかに何かを変える要求があれば失敗にする。
+
+**AI のファイルと、エンジンと AI のソースは非公開である。** このリポジトリの実行ログはだれでも読めるので、
+`bot-receive` はファイルを artifact にも cache にも入れず、渡された版でのビルドの出力を捨てる。
+ビルドで落ちたら、手元で同じ commit をビルドして調べる。
+
 ## 手元で動かす
 
 ```sh

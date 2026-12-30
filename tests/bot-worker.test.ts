@@ -9,7 +9,7 @@ import { WebSocket } from "ws";
 import { INITIAL_RATING } from "../src/accounts.js";
 import type { MatchRecord } from "../src/log.js";
 import type { ClientMessage, ServerMessage } from "../src/protocol.js";
-import { BOT_PREFIX } from "../src/bots.js";
+import { BOT_PREFIX } from "../src/bot-file.js";
 import { botFile, legalDecks } from "./helpers.js";
 import { startWorker, type TestWorker } from "./worker.js";
 

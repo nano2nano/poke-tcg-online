@@ -2,7 +2,8 @@
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountStore } from "../src/accounts.js";
-import { BOT_PREFIX, botFromBytes, BotStore, type Bot } from "../src/bots.js";
+import { BOT_PREFIX } from "../src/bot-file.js";
+import { botFromBytes, BotStore, type Bot } from "../src/bots.js";
 import { botBuild } from "../src/engine.js";
 import { commitSeed, engineFingerprint } from "../src/fingerprint.js";
 import { MatchHub } from "../src/hub.js";
