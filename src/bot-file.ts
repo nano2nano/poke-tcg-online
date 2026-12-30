@@ -1,5 +1,5 @@
 /**
- * AI のファイルの置き場所と形式（`docs/spec/battle-server.md` 7.3 節）。
+ * AI のファイルの保存先と形式（`docs/spec/battle-server.md` 7.3 節）。
  *
  * エンジンの WASM を読まずに使える。R2 に置くだけの道具は、エンジンをビルドしていない場所でも動く。
  */
@@ -9,6 +9,9 @@ export const BOT_PREFIX = "bots/";
 
 /** 名前はキーの接頭辞より後ろそのもの。URL と画面にそのまま出るので、使える文字を絞る。 */
 export const BOT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+/** 一覧のために読むファイルの頭の長さ。ヘッダーがここに収まらないファイルは、一覧に出さない。 */
+export const HEAD_BYTES = 65_536;
 
 /** AI のファイルの先頭にあるマジックナンバー。そのあとに、ヘッダーの長さ（4 バイト）とヘッダーの JSON が続く。 */
 const MAGIC = new TextEncoder().encode("PKBOT1\n");

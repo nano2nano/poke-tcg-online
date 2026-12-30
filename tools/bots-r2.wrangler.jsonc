@@ -1,5 +1,5 @@
 // `tools/bots-r2.ts` が本番の R2 に繋ぐための設定。この名前の Worker は出さない。
-// 本番の Worker と名前を分けてあるので、ここを通す呼び出しは本番の Worker に触れない。
+// 本番の Worker と名前を分け、繋ぐための要求が本番の Worker の名前を指さないようにする。
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "poke-tcg-online-bots",

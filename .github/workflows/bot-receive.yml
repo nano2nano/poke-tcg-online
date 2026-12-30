@@ -1,5 +1,5 @@
 # 学習のループが渡してきた AI のファイルを確かめ、本番の R2 の `bots/` に足す（`docs/deploy.md`「AI のファイルを足す」）。
-# 手で始める。定時の実行は置かない。
+# 手動実行だけで、定時の実行は置かない。
 #
 # AI のファイルと、エンジンと AI のソースは非公開である。このリポジトリの実行ログはだれでも読めるので、
 # ファイルは artifact にも cache にも入れず、渡された版でのビルドの出力はログに出さない。
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   receive:
     name: receive
-    # Cloudflare のトークンは environment のシークレットにあり、main の実行からしか読めない。
+    # Cloudflare のトークンを使うのは main の実行だけにする。environment の側の絞り込み（docs/deploy.md）に加えて、ここでも止める。
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
@@ -122,13 +122,21 @@ jobs:
         run: npx tsx tools/bots-r2.ts add "$RUNNER_TEMP/handoff/bot" "$NAME"
 
       # 一覧は本番が少しのあいだ覚えているので、出るまで待つ。
+      # 本番を Cloudflare Access で絞っているときは、deploy と同じサービストークンで読む（docs/deploy.md）。
       - name: 版が同じなら、本番の一覧に出たことを確かめる
         if: steps.bot.outputs.same-build == 'true'
         env:
           NAME: ${{ steps.bot.outputs.name }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
+          access=()
+          if [ -n "$CF_ACCESS_CLIENT_ID" ]; then
+            access=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+          fi
           for _ in $(seq 12); do
-            if curl -fsS "$PRODUCTION_URL/api/bots" | jq -e --arg name "$NAME" '.bots | index($name) != null' > /dev/null; then
+            if curl -fsS --max-time 20 "${access[@]}" "$PRODUCTION_URL/api/bots" \
+              | jq -e --arg name "$NAME" '.bots | index($name) != null' > /dev/null; then
               echo "$NAME が本番の一覧に出た"
               exit 0
             fi

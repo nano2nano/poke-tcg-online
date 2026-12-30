@@ -22,7 +22,7 @@ const CONFIG_PATH = fileURLToPath(new URL("./bots-r2.wrangler.jsonc", import.met
 const API_ORIGIN = "https://api.cloudflare.com";
 
 /**
- * remote bindings が繋ぐために送る、ただ 1 つの GET でない要求。プレビューの Worker を作るだけで、どの Worker も置き換えない。
+ * remote bindings が繋ぐときに送る、GET でない要求。プレビューを作る要求で、Worker を出す要求とはパスが別である。
  * 名前は `bots-r2.wrangler.jsonc` の `name` である。
  */
 const SESSION_PATH = /\/workers\/scripts\/poke-tcg-online-bots\/edge-preview$/;
@@ -87,8 +87,8 @@ async function run(command: "list" | "add", path?: string, name?: string): Promi
 }
 
 /**
- * 誤りの文と、Wrangler が添える原因（API の答えの文）。スタックと原因の中身はアカウントの ID を持つので出さず、
- * 文の中の ID も伏せる。
+ * 例外メッセージと、Wrangler が添える原因（API の答えの文）。スタックと原因の中身はアカウントの ID を持つので出さず、
+ * メッセージの中の ID も伏せる。
  */
 function describe(error: unknown): string {
   const lines: string[] = [];
@@ -130,6 +130,6 @@ async function main(): Promise<number> {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  // Wrangler が開いたままにするものがあっても終わるよう、終了コードを渡して自分で終える。
+  // 開いたままの接続が残っていても実行が終わるよう、自分で終える。
   process.exit(await main());
 }

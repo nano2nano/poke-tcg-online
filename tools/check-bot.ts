@@ -8,7 +8,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { botHeader } from "../src/bot-file.js";
+import { botHeader, HEAD_BYTES } from "../src/bot-file.js";
 import { botFromBytes, learnedDecks } from "../src/bots.js";
 import { botBuild, initEngine } from "../src/engine.js";
 import { ENGINE_WASM_PATH } from "./engine-identity.js";
@@ -23,10 +23,15 @@ try {
   const bytes = readFileSync(path);
   const { identity } = botFromBytes(path, bytes);
   console.log(`読める。世代 ${identity.generation}、重みの SHA-256 ${identity.weightsSha256}`);
-  // 画面が AI のデッキの候補に出すのは、ここで数えたデッキである。
-  const shown = learnedDecks(bytes)?.length ?? 0;
-  const decks = botHeader(bytes)?.decks;
-  const written = Array.isArray(decks) ? decks.length : 0;
+  // 画面が AI のデッキの候補に出すのは、ここで数えたデッキである。一覧と同じく、ファイルの頭だけから読む。
+  const head = bytes.subarray(0, HEAD_BYTES);
+  const header = botHeader(head);
+  if (header === null) {
+    console.error("ヘッダーがファイルの頭に収まらない。一覧に出ない");
+    process.exit(1);
+  }
+  const shown = learnedDecks(head)?.length ?? 0;
+  const written = Array.isArray(header.decks) ? header.decks.length : 0;
   console.log(`候補に出る学習のデッキは ${shown} 個（ヘッダーには ${written} 個）`);
   // 欠けたまま置くと、学習で握っていたデッキの一部を選べない AI が画面に出る。
   if (shown < written) {

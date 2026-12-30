@@ -1,5 +1,5 @@
 # 本番の R2 の `bots/` を並べる（`docs/deploy.md`「AI のファイルを足す」）。読むだけで、何も書かない。
-# 手で始める。定時の実行は置かない。
+# 手動実行だけで、定時の実行は置かない。
 name: bots-list
 
 on:
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   list:
     name: list
-    # Cloudflare のトークンは environment のシークレットにあり、main の実行からしか読めない。
+    # Cloudflare のトークンを使うのは main の実行だけにする。environment の側の絞り込み（docs/deploy.md）に加えて、ここでも止める。
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production

@@ -120,7 +120,7 @@ npm run deploy
 
 AI のファイルは R2 の `bots/` に置く（仕様 7.3 節）。学習のループは、新しいファイルを poke-tcg-agent のブランチ
 `online/bot` に `bot` と `latest.json` の 2 つで渡す（`agent/docs/online-bot.md` 8 節）。受け取るのは
-GitHub Actions の `bot-receive` で、main に対して手で始める。次の順に進み、どこかで落ちたら何も変えずに失敗で終わる。
+GitHub Actions の `bot-receive` で、main に対して手動実行する。次の順に進み、どこかで落ちたら何も変えずに失敗で終わる。
 
 1. `bot` の SHA-256 と、ヘッダーの名前、エンジンの commit、方策の計算の版が `latest.json` と同じかを見る。
 2. `latest.json` の `agent` と `engine` が、それぞれのリポジトリの main にある commit かを見る。

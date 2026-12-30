@@ -16,13 +16,13 @@ import { BOT_NAME_PATTERN, botHeader } from "../src/bot-file.js";
 import { botBuild, initEngine } from "../src/engine.js";
 import { ENGINE_WASM_PATH } from "./engine-identity.js";
 
-// commit はこのあと git のコマンドへ渡る。形をここで絞る。
+// 値はこのあと実行ログと git のコマンドへ渡る。形をここで絞る。
 const commit = z.string().regex(/^[0-9a-f]{40}$/);
 const latestSchema = z.object({
   name: z.string().regex(BOT_NAME_PATTERN),
-  sha256: z.string(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
   engine: commit,
-  policy: z.string(),
+  policy: z.string().regex(/^[0-9a-f]{16}$/),
   agent: commit,
 });
 

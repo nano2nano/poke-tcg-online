@@ -8,7 +8,7 @@
 
 import type { R2Bucket } from "@cloudflare/workers-types/index.ts";
 import { z } from "zod";
-import { BOT_NAME_PATTERN, BOT_PREFIX, botHeader } from "./bot-file.js";
+import { BOT_NAME_PATTERN, BOT_PREFIX, botHeader, HEAD_BYTES } from "./bot-file.js";
 import { DECK_SIZE, deckFromEntries, validateDeck, type DeckList } from "./deck.js";
 import { botBuild, Policy, type Game, type Player } from "./engine.js";
 
@@ -61,9 +61,6 @@ function cryptoUniform(): number {
 
 /** 一覧に出す学習のデッキの数の上限。だれでも頼める一覧の答えを、置かれたファイルしだいで膨らませない。 */
 const LEARNED_DECK_LIMIT = 16;
-
-/** 一覧のために読むファイルの頭の長さ。ヘッダーがここに収まらないファイルは、一覧に出さない。 */
-const HEAD_BYTES = 65_536;
 
 /** 一覧の 1 行。`decks` は、学習のループがその方策に握らせていたデッキで、順位の高い順に並ぶ。 */
 export interface BotListing {
