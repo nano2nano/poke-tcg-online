@@ -1309,8 +1309,11 @@ test("観戦中に切れたら、繋ぎ直して続きを映す", async ({ brows
   expect(opened).toBe(2);
   const logged = await watcher.locator("#watch-events li").count();
 
-  expect(await playEither(a, b)).toBe(true);
-  await expect(watcher.locator("#watch-events li")).not.toHaveCount(logged);
+  // 1 手では行が増えないことがあるので、増えるまで指す。
+  await expect(async () => {
+    expect(await playEither(a, b)).toBe(true);
+    await expect(watcher.locator("#watch-events li")).not.toHaveCount(logged, { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
 
   await context.close();
   await close();

@@ -1,0 +1,154 @@
+# 学習のループが渡してきた AI のファイルを確かめ、本番の R2 の `bots/` に足す（`docs/deploy.md`「AI のファイルを足す」）。
+# 手動実行だけで、定時の実行は置かない。
+#
+# AI のファイルと、エンジンと AI のソースは非公開である。このリポジトリの実行ログはだれでも読めるので、
+# ファイルは artifact にも cache にも入れず、渡された版でのビルドの出力はログに出さない。
+name: bot-receive
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# R2 に繋ぐ実行は、一覧を読む実行（bots-list）と合わせて 1 つずつにする。
+concurrency:
+  group: bots-r2
+
+jobs:
+  receive:
+    name: receive
+    # Cloudflare のトークンを使うのは main の実行だけにする。environment の側の絞り込み（docs/deploy.md）に加えて、ここでも止める。
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 60
+    env:
+      PRODUCTION_URL: https://poke-tcg-online.dev2nano.workers.dev
+    steps:
+      - name: このリポジトリを取る（submodule は取らない）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      # main の submodule でビルドする。渡された AI の版は、まずこのビルドと比べる。
+      - uses: ./.github/actions/checkout-engine
+        with:
+          deploy-key: ${{ secrets.ENGINE_RUST_DEPLOY_KEY }}
+          agent-deploy-key: ${{ secrets.AGENT_DEPLOY_KEY }}
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: 依存を入れる
+        run: npm ci
+
+      # エンジンの鍵は checkout-engine が ssh-agent に載せたものを使う。AI の鍵はこの手順の中だけファイルに置く。
+      - name: 渡された AI と、それが名乗る commit を取る
+        env:
+          AGENT_DEPLOY_KEY: ${{ secrets.AGENT_DEPLOY_KEY }}
+        run: |
+          key="$RUNNER_TEMP/agent-deploy-key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$AGENT_DEPLOY_KEY" > "$key")
+          with_agent_key="ssh -i $key -o IdentitiesOnly=yes -o IdentityAgent=none"
+          agent_url=git@github.com:nano2nano/poke-tcg-agent.git
+          engine_url=git@github.com:nano2nano/poke-tcg-engine-rust.git
+          handoff="$RUNNER_TEMP/handoff"
+
+          git init -q "$handoff"
+          GIT_SSH_COMMAND="$with_agent_key" git -C "$handoff" fetch -q --depth 1 "$agent_url" online/bot
+          git -C "$handoff" checkout -q FETCH_HEAD
+          if [ ! -f "$handoff/bot" ] || [ ! -f "$handoff/latest.json" ]; then
+            echo "::error::online/bot に bot か latest.json が無い"
+            exit 1
+          fi
+
+          agent=$(jq -r .agent "$handoff/latest.json")
+          engine=$(jq -r .engine "$handoff/latest.json")
+          commit='^[0-9a-f]{40}$'
+          if [[ ! "$agent" =~ $commit || ! "$engine" =~ $commit ]]; then
+            echo "::error::latest.json の agent か engine が commit の形でない"
+            exit 1
+          fi
+
+          # main に無い commit は、だれも PR で見ていない。本番に組み込まない。
+          # 履歴をたどるだけなので、commit のほかは取らない。
+          GIT_SSH_COMMAND="$with_agent_key" git clone -q --bare --filter=tree:0 --single-branch --branch main \
+            "$agent_url" "$RUNNER_TEMP/agent-main"
+          git clone -q --bare --filter=tree:0 --single-branch --branch main \
+            "$engine_url" "$RUNNER_TEMP/engine-main"
+          if ! GIT_SSH_COMMAND="$with_agent_key" git -C "$RUNNER_TEMP/agent-main" merge-base --is-ancestor "$agent" main; then
+            echo "::error::agent の $agent は poke-tcg-agent の main に無い"
+            exit 1
+          fi
+          if ! git -C "$RUNNER_TEMP/engine-main" merge-base --is-ancestor "$engine" main; then
+            echo "::error::engine の $engine は poke-tcg-engine-rust の main に無い"
+            exit 1
+          fi
+
+          # 版が違ったときにビルドし直せるよう、submodule に取っておく。鍵が要るのはここまでである。
+          GIT_SSH_COMMAND="$with_agent_key" git -C agent fetch -q --depth 1 "$agent_url" "$agent"
+          git -C engine-rust fetch -q --depth 1 "$engine_url" "$engine"
+
+      - name: AI のファイルを確かめ、いまのビルドと版を比べる
+        id: bot
+        run: npx tsx tools/receive-bot.ts "$RUNNER_TEMP/handoff"
+
+      # cargo のエラー文は非公開のソースの行を含むので、出力を捨てる。落ちたら手元で同じ commit をビルドして調べる。
+      - name: 版が違えば、渡された版でビルドし直す
+        if: steps.bot.outputs.same-build != 'true'
+        env:
+          AGENT: ${{ steps.bot.outputs.agent }}
+          ENGINE: ${{ steps.bot.outputs.engine }}
+        run: |
+          git -C agent checkout -q "$AGENT"
+          git -C engine-rust checkout -q "$ENGINE"
+          if ! npm run engine:build > /dev/null 2>&1; then
+            echo "::error::agent $AGENT と engine $ENGINE でビルドできない"
+            exit 1
+          fi
+
+      - name: このビルドで読めて、学習のデッキが全部候補に出ることを確かめる
+        run: npm run bot:check -- "$RUNNER_TEMP/handoff/bot"
+
+      - name: 同じ名前が無ければ R2 に足す
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NAME: ${{ steps.bot.outputs.name }}
+        run: npx tsx tools/bots-r2.ts add "$RUNNER_TEMP/handoff/bot" "$NAME"
+
+      # 一覧は本番が少しのあいだ覚えているので、出るまで待つ。
+      # 本番を Cloudflare Access で絞っているときは、deploy と同じサービストークンで読む（docs/deploy.md）。
+      - name: 版が同じなら、本番の一覧に出たことを確かめる
+        if: steps.bot.outputs.same-build == 'true'
+        env:
+          NAME: ${{ steps.bot.outputs.name }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          access=()
+          if [ -n "$CF_ACCESS_CLIENT_ID" ]; then
+            access=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+          fi
+          for _ in $(seq 12); do
+            if curl -fsS --max-time 20 "${access[@]}" "$PRODUCTION_URL/api/bots" \
+              | jq -e --arg name "$NAME" '.bots | index($name) != null' > /dev/null; then
+              echo "$NAME が本番の一覧に出た"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$NAME が本番の一覧に出ない"
+          exit 1
+
+      - name: 版が違えば、submodule を上げる PR が要ると知らせる
+        if: steps.bot.outputs.same-build != 'true'
+        env:
+          NAME: ${{ steps.bot.outputs.name }}
+          AGENT: ${{ steps.bot.outputs.agent }}
+          ENGINE: ${{ steps.bot.outputs.engine }}
+        run: echo "::notice::$NAME は R2 に置いたが、本番の版と違うので一覧に出ない。submodule を agent $AGENT、engine-rust $ENGINE に上げる PR を出すこと"

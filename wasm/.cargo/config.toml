@@ -1,0 +1,6 @@
+# AI（ptcg-play）は、ビルドのときに自分が前提にするエンジンの commit を控える。ここで submodule の場所を渡すと、
+# 実際に組み込むエンジンの commit を控える。渡さなければ agent/ の Cargo.lock が固定する commit を控え、
+# submodule のエンジンだけを上げたときに食い違う（agent/docs/engine.md）。
+# 効くのは、agent/ のビルドがこの変数を Cargo.lock より先に読む版からである。
+[env]
+PTCG_ENGINE_DIR = { value = "../engine-rust", relative = true }

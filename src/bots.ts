@@ -8,14 +8,9 @@
 
 import type { R2Bucket } from "@cloudflare/workers-types/index.ts";
 import { z } from "zod";
+import { BOT_NAME_PATTERN, BOT_PREFIX, botHeader, HEAD_BYTES } from "./bot-file.js";
 import { DECK_SIZE, deckFromEntries, validateDeck, type DeckList } from "./deck.js";
 import { botBuild, Policy, type Game, type Player } from "./engine.js";
-
-/** AI のファイルの保存先。対局ログ（`matches/`）と同じバケットの別の接頭辞である。 */
-export const BOT_PREFIX = "bots/";
-
-/** 名前はキーの接頭辞より後ろそのもの。URL と画面にそのまま出るので、使える文字を絞る。 */
-const BOT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 
 /** 座席の `playerId` の頭。プレイヤーの識別子は UUID なので、人と重ならない。 */
 export const BOT_PLAYER_PREFIX = "bot:";
@@ -64,14 +59,8 @@ function cryptoUniform(): number {
   return (crypto.getRandomValues(new Uint32Array(1))[0] as number) / 2 ** 32;
 }
 
-/** AI のファイルの先頭にあるマジックナンバー。そのあとに、ヘッダーの長さ（4 バイト）とヘッダーの JSON が続く。 */
-const MAGIC = new TextEncoder().encode("PKBOT1\n");
-
 /** 一覧に出す学習のデッキの数の上限。だれでも頼める一覧の答えを、置かれたファイルしだいで膨らませない。 */
 const LEARNED_DECK_LIMIT = 16;
-
-/** 一覧のために読むファイルの頭の長さ。ヘッダーがここに収まらないファイルは、一覧に出さない。 */
-const HEAD_BYTES = 65_536;
 
 /** 一覧の 1 行。`decks` は、学習のループがその方策に握らせていたデッキで、順位の高い順に並ぶ。 */
 export interface BotListing {
@@ -92,17 +81,8 @@ const learnedDeckSchema = z.object({
  * デッキが 1 つも残らなくても、AI は一覧に出す。方策を読めるかどうかは、デッキで決まらない。
  */
 export function learnedDecks(head: Uint8Array): DeckList[] | null {
-  if (MAGIC.some((byte, at) => head[at] !== byte)) return null;
-  let header: { engine?: unknown; policy?: unknown; decks?: unknown };
-  try {
-    // 頭に収まらないヘッダーと、JSON でないヘッダーは、ここで投げる。
-    const length = new DataView(head.buffer, head.byteOffset).getUint32(MAGIC.length, true);
-    const start = MAGIC.length + 4;
-    const text = new TextDecoder().decode(head.subarray(start, start + length));
-    header = JSON.parse(text) as typeof header;
-  } catch {
-    return null;
-  }
+  const header = botHeader(head);
+  if (header === null) return null;
   const build = botBuild();
   if (header.engine !== build.engine || header.policy !== build.policy) return null;
   return z

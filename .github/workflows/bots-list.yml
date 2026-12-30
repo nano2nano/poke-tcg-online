@@ -1,0 +1,41 @@
+# 本番の R2 の `bots/` を並べる（`docs/deploy.md`「AI のファイルを足す」）。読むだけで、何も書かない。
+# 手動実行だけで、定時の実行は置かない。
+name: bots-list
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# R2 に繋ぐ実行は、AI のファイルを足す実行（bot-receive）と合わせて 1 つずつにする。
+concurrency:
+  group: bots-r2
+
+jobs:
+  list:
+    name: list
+    # Cloudflare のトークンを使うのは main の実行だけにする。environment の側の絞り込み（docs/deploy.md）に加えて、ここでも止める。
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: このリポジトリを取る（submodule は取らない）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: 依存を入れる
+        run: npm ci
+
+      - name: bots/ を並べる
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx tsx tools/bots-r2.ts list
